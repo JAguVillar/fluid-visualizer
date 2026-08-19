@@ -1241,8 +1241,13 @@ function autoGain(dt){
 }
 
 function detectBeat(now){
-  bassFast += (band.bass - bassFast) * 0.55;
-  bassSlow += (band.bass - bassSlow) * 0.045;
+  // Sobre raw.bass, NO sobre band.bass. band está clampeado a 1, así que con
+  // señal caliente los dos seguidores convergen a 1.0, la condición pasa a
+  // ser 1.0 > 1.32 y el detector no vuelve a disparar nunca. Se degrada mucho
+  // antes de saturar del todo: graves entre 0.8 y 1.6 dan, clampeados, una
+  // razón de 1.25 que ya no llega al umbral.
+  bassFast += (raw.bass - bassFast) * 0.55;
+  bassSlow += (raw.bass - bassSlow) * 0.045;
   const hit = bassFast > bassSlow * 1.32 && bassFast > 0.11 && (now - lastBeat) > 110;
   if (hit) lastBeat = now;
   return hit;
