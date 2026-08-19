@@ -165,6 +165,43 @@
     position:fixed;bottom:14px;left:16px;z-index:10;
     font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:rgba(232,230,225,.2);
   }
+  /* ---- capa de presentación ---- */
+  body.idle{cursor:none}
+
+  /* Confirmación de atajo. Con el panel oculto es la única señal de que la
+     tecla entró, así que no es decorativa. */
+  #toast{
+    position:fixed;left:50%;bottom:8vh;transform:translateX(-50%);
+    z-index:20;pointer-events:none;
+    background:rgba(10,10,11,.82);
+    backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    border:1px solid var(--line);
+    padding:12px 20px;
+    font-size:12px;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--ink);white-space:nowrap;
+    opacity:0;transition:opacity .18s;
+  }
+  #toast.show{opacity:1}
+  #toast b{font-weight:600;color:var(--live);margin-left:10px;font-variant-numeric:tabular-nums}
+
+  /* Lista de atajos con ? */
+  #keys{
+    position:fixed;inset:0;z-index:30;display:none;place-items:center;
+    background:rgba(0,0,0,.82);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  }
+  #keys.show{display:grid}
+  #keys table{border-collapse:collapse;font-size:12px}
+  #keys td{padding:7px 18px;color:var(--ink-dim)}
+  #keys td:first-child{
+    text-align:right;color:var(--ink);font-weight:600;
+    letter-spacing:.1em;text-transform:uppercase;
+  }
+  #keys caption{
+    font-size:10px;letter-spacing:.24em;text-transform:uppercase;
+    color:var(--ink-faint);padding-bottom:18px;
+  }
+
   #fatal{
     position:fixed;inset:0;display:none;place-items:center;padding:32px;
     background:#000;z-index:50;text-align:center;font-size:12px;line-height:1.7;color:var(--ink-dim);
@@ -258,7 +295,22 @@
   </div>
 </div>
 
-<div class="hint">Arrastrá sobre el lienzo · H oculta el panel</div>
+<div class="hint">Arrastrá sobre el lienzo · F pantalla completa · ? atajos</div>
+<div id="toast"></div>
+<div id="keys">
+  <table>
+    <caption>Atajos</caption>
+    <tr><td>F</td><td>Pantalla completa</td></tr>
+    <tr><td>H</td><td>Mostrar u ocultar el panel</td></tr>
+    <tr><td>1 · 2</td><td>Paleta Pavel · Tinta</td></tr>
+    <tr><td>B</td><td>Bloom</td></tr>
+    <tr><td>S</td><td>Sunrays</td></tr>
+    <tr><td>↑ ↓</td><td>Sensibilidad</td></tr>
+    <tr><td>C</td><td>Limpiar el lienzo</td></tr>
+    <tr><td>R</td><td>Volver a los valores base</td></tr>
+    <tr><td>?</td><td>Esta lista</td></tr>
+  </table>
+</div>
 <div id="fatal"></div>
 
 <script>
@@ -1295,10 +1347,93 @@ el('head').onclick = () => {
   consoleEl.classList.toggle('folded');
   el('caret').textContent = consoleEl.classList.contains('folded') ? '▸' : '▾';
 };
-addEventListener('keydown', e => {
-  if (e.key === 'h' || e.key === 'H'){
-    consoleEl.style.display = consoleEl.style.display === 'none' ? 'flex' : 'none';
+/* ========== 10b. PRESENTACIÓN ========== */
+
+function togglePanel(force){
+  const oculto = consoleEl.style.display === 'none';
+  const mostrar = force === undefined ? oculto : force;
+  consoleEl.style.display = mostrar ? 'flex' : 'none';
+  return mostrar;
+}
+
+let toastTimer = 0;
+function toast(texto, valor){
+  const t = el('toast');
+  t.innerHTML = '';
+  t.appendChild(document.createTextNode(texto));
+  if (valor !== undefined){
+    const b = document.createElement('b');
+    b.textContent = valor;
+    t.appendChild(b);
   }
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 1100);
+}
+
+// El fullscreen va a la pantalla donde esté la ventana, así que el flujo es
+// arrastrarla al proyector y recién ahí apretar F. No hace falta la Window
+// Management API ni permisos extra.
+function toggleFullscreen(){
+  if (!document.fullscreenElement){
+    const p = document.documentElement.requestFullscreen();
+    if (p && p.catch) p.catch(() => toast('Pantalla completa bloqueada'));
+  } else {
+    document.exitFullscreen();
+  }
+}
+
+document.addEventListener('fullscreenchange', () => {
+  const full = !!document.fullscreenElement;
+  togglePanel(!full);          // al proyectar, el panel estorba
+  toast(full ? 'Pantalla completa' : 'Ventana');
+});
+
+// Un puntero flotando sobre lo proyectado se nota mucho.
+let idleTimer = 0;
+function pokeCursor(){
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add('idle'), 2000);
+}
+addEventListener('pointermove', pokeCursor);
+pokeCursor();
+
+// Los atajos disparan los MISMOS botones del panel en vez de repetir su
+// lógica, así no pueden divergir.
+const pulsar = id => el(id).click();
+
+const ATAJOS = {
+  f: () => toggleFullscreen(),
+  h: () => toast(togglePanel() ? 'Panel visible' : 'Panel oculto'),
+  c: () => { pulsar('bClear'); toast('Lienzo limpio'); },
+  r: () => { pulsar('bReset'); toast('Valores base'); },
+  b: () => { pulsar('bBloom'); toast('Bloom', cfg.bloom ? 'ON' : 'OFF'); },
+  s: () => { pulsar('bSun');   toast('Sunrays', cfg.sunrays ? 'ON' : 'OFF'); },
+  1: () => { pulsar('bPalPavel'); toast('Paleta', 'PAVEL'); },
+  2: () => { pulsar('bPalTinta'); toast('Paleta', 'TINTA'); },
+  arrowup:   () => nudgeSens( 0.1),
+  arrowdown: () => nudgeSens(-0.1),
+  '?': () => el('keys').classList.toggle('show')
+};
+
+function nudgeSens(d){
+  const s = el('sSens');
+  cfg.sensitivity = Math.min(+s.max, Math.max(+s.min, cfg.sensitivity + d));
+  syncFaders();
+  toast('Sensibilidad', cfg.sensitivity.toFixed(2) + '×');
+}
+
+addEventListener('keydown', e => {
+  // No secuestrar el teclado mientras se escribe en un control del panel.
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT')) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+  const fn = ATAJOS[e.key.toLowerCase()];
+  if (!fn) return;
+  e.preventDefault();
+  fn();
 });
 
 const meterEls = {
