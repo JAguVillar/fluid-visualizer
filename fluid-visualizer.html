@@ -20,7 +20,9 @@
     color:var(--ink);
     -webkit-font-smoothing:antialiased;
   }
-  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  /* Solo el lienzo del fluido. Con un selector de tipo, esto se aplicaba
+     también al canvas del espectro y lo sacaba del flujo. */
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
 
   /* ---- console ---- */
   #console{
@@ -133,6 +135,10 @@
     font-variant-numeric:tabular-nums;text-align:right;
   }
   .meter em.clip{color:var(--hot);font-weight:600}
+  #spec{
+    display:block;width:100%;height:48px;margin-top:11px;
+    background:rgba(255,255,255,.03);
+  }
   .beat{
     margin-top:10px;display:flex;align-items:center;gap:8px;
     font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint);
@@ -259,6 +265,7 @@
         <div class="meter"><b>Agudos</b><div class="bar"><i id="mT" class="hi"></i></div><em id="nT">0</em></div>
         <div class="meter"><b>Nivel</b><div class="bar"><i id="mR" class="lvl"></i></div><em id="nR">0</em></div>
       </div>
+      <canvas id="spec" width="528" height="96" title="24 bandas logarítmicas · la marca vertical es el centroide"></canvas>
       <div class="beat"><span class="led" id="led"></span><span>Golpe detectado</span></div>
     </div>
 
@@ -995,7 +1002,19 @@ function clearAll(){
 }
 
 /* ========== 7. AUDIO ========== */
-let audioCtx = null, analyser = null, freqData = null, mediaStream = null;
+/* Ruteo:  fuente ──> entrada ──> anRapido  (onsets, tempo)
+                              └──> anFino    (bandas, centroide, medidores)
+
+   Solo el archivo se conecta además a los parlantes. Antes el analizador
+   colgaba de ctx.destination y esa conexión no se soltaba nunca, así que
+   después de reproducir un archivo el micrófono quedaba ruteado a la
+   salida: realimentación. */
+let audioCtx = null, entrada = null, mediaStream = null;
+
+// Dos analizadores porque las necesidades son opuestas: los onsets quieren
+// ventana corta y CERO suavizado; el detalle melódico quiere ventana larga.
+let anRapido = null, anFino = null;
+let dbRapido = null, dbFino = null, dbPrevio = null;
 let audioEl = null, fileSrcNode = null, micSrcNode = null, currentSource = null;
 
 const el = id => document.getElementById(id);
@@ -1016,11 +1035,24 @@ function ensureCtx(){
     };
   }
   if (audioCtx.state === 'suspended') audioCtx.resume();
-  if (!analyser){
-    analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = cfg.smoothing;
-    freqData = new Uint8Array(analyser.frequencyBinCount);
+  if (!entrada){
+    entrada = audioCtx.createGain();
+
+    anRapido = audioCtx.createAnalyser();
+    anRapido.fftSize = 1024;              // ≈21 ms: buena resolución temporal
+    anRapido.smoothingTimeConstant = 0;   // suavizar acá destruiría los ataques
+
+    anFino = audioCtx.createAnalyser();
+    anFino.fftSize = 4096;                // ≈85 ms: buena resolución en frecuencia
+    anFino.smoothingTimeConstant = cfg.smoothing;
+
+    entrada.connect(anRapido);
+    entrada.connect(anFino);
+
+    dbRapido = new Float32Array(anRapido.frequencyBinCount);
+    dbFino   = new Float32Array(anFino.frequencyBinCount);
+    dbPrevio = new Float32Array(anRapido.frequencyBinCount).fill(DB_PISO);
+    construirBordes();
   }
   return audioCtx;
 }
@@ -1102,7 +1134,7 @@ async function useMic(){
 
     mediaStream = await navigator.mediaDevices.getUserMedia({ audio });
     micSrcNode = ctx.createMediaStreamSource(mediaStream);
-    micSrcNode.connect(analyser);
+    micSrcNode.connect(entrada);
     currentSource = 'mic';
     reintentos = 0;
     vigilarStream(mediaStream);
@@ -1139,7 +1171,7 @@ async function useTab(){
       return;
     }
     mediaStream.getVideoTracks().forEach(t => t.stop());
-    ctx.createMediaStreamSource(mediaStream).connect(analyser);
+    ctx.createMediaStreamSource(mediaStream).connect(entrada);
     currentSource = 'tab';
     el('bTab').classList.add('on');
     setStatus('Escuchando el audio compartido.', 'live');
@@ -1158,8 +1190,11 @@ function useFile(file){
   }
   audioEl.src = URL.createObjectURL(file);
   if (!fileSrcNode) fileSrcNode = ctx.createMediaElementSource(audioEl);
-  fileSrcNode.connect(analyser);
-  analyser.connect(ctx.destination);
+  fileSrcNode.connect(entrada);
+  // El archivo es la única fuente que además se escucha. Se conecta directo
+  // a la salida, no a través del analizador, para que micrófono y pestaña
+  // nunca puedan terminar ruteados a los parlantes.
+  fileSrcNode.connect(ctx.destination);
   audioEl.play();
   currentSource = 'file';
   el('bFile').classList.add('on');
@@ -1189,26 +1224,104 @@ el('bPlay').onclick = () => {
 };
 el('bRestart').onclick = () => { if (audioEl){ audioEl.currentTime = 0; audioEl.play(); el('bPlay').textContent = 'Pausar'; } };
 
-/* --- lectura de bandas --- */
+/* --- motor de análisis --- */
+
+// Se lee el espectro en dB (getFloatFrequencyData) en vez de bytes. El camino
+// de bytes cuantiza a 8 bits y recorta todo lo que supere maxDecibels, que era
+// otra fuente del problema de saturación. El piso y el techo replican el
+// rango por defecto del camino de bytes para no invalidar el tuneo existente.
+const DB_PISO = -100, DB_TECHO = -30;
+const normDb = db => {
+  const v = (db - DB_PISO) / (DB_TECHO - DB_PISO);
+  return v > 0 ? (v < 1 ? v : 1) : 0;
+};
+
+// 24 bandas logarítmicas ≈ tercio de octava, que es como percibe el oído.
+// Con tres bandas anchas, 3,7 octavas quedaban aplastadas en un escalar.
+const NBANDAS = 24, F_MIN = 30, F_MAX = 16000;
+const bandas = new Float32Array(NBANDAS);
+let bordes = null;
+
+function construirBordes(){
+  const nyq = audioCtx.sampleRate / 2, bins = anFino.frequencyBinCount;
+  bordes = new Int32Array(NBANDAS + 1);
+  for (let i = 0; i <= NBANDAS; i++){
+    const f = F_MIN * Math.pow(F_MAX / F_MIN, i / NBANDAS);
+    bordes[i] = Math.min(bins - 1, Math.round(f / nyq * bins));
+  }
+}
+
 const band = { bass:0, mid:0, treble:0, rms:0 };
 const raw  = { bass:0, mid:0, treble:0, rms:0 };   // sin clampear, para ver saturación
 const peak = { bass:0, mid:0, treble:0, rms:0 };   // retención de pico
+const flujo = { grave:0, medio:0, agudo:0, total:0 };
+let centroide = 0;                                  // 0..1 en escala log
 let bassFast = 0, bassSlow = 0, lastBeat = 0, beatFlash = 0;
 
+// Flujo espectral: suma de los aumentos de energía por bin, rectificada a
+// media onda. Mide CAMBIO, no nivel — un tono sostenido da flujo ~0 y su
+// ataque da un pico. Es la base de la detección de onsets.
+function calcFlujo(){
+  anRapido.getFloatFrequencyData(dbRapido);
+  const bins = dbRapido.length, nyq = audioCtx.sampleRate / 2;
+  const idx = f => Math.max(1, Math.min(bins - 1, Math.round(f / nyq * bins)));
+  const gA = idx(30),   gB = idx(150);      // bombo
+  const mA = idx(200),  mB = idx(1500);     // caja y palmas
+  const aA = idx(4000), aB = idx(12000);    // hi-hats
+
+  let g = 0, m = 0, a = 0, tot = 0;
+  for (let i = 1; i < bins; i++){
+    const v = dbRapido[i] > DB_PISO ? dbRapido[i] : DB_PISO;   // -Infinity en silencio
+    const d = v - dbPrevio[i];
+    dbPrevio[i] = v;
+    if (d <= 0) continue;
+    tot += d;
+    if (i >= gA && i < gB) g += d;
+    else if (i >= mA && i < mB) m += d;
+    else if (i >= aA && i < aB) a += d;
+  }
+  // Normalizado por cantidad de bins para no depender del fftSize.
+  flujo.grave = g / (gB - gA);
+  flujo.medio = m / (mB - mA);
+  flujo.agudo = a / (aB - aA);
+  flujo.total = tot / bins;
+}
+
+function calcBandas(){
+  anFino.getFloatFrequencyData(dbFino);
+  for (let b = 0; b < NBANDAS; b++){
+    const i0 = bordes[b], i1 = Math.max(i0 + 1, bordes[b + 1]);
+    let s = 0;
+    for (let i = i0; i < i1; i++) s += normDb(dbFino[i]);
+    bandas[b] = s / (i1 - i0);
+  }
+  // Centroide sobre el índice de banda, que ya es logarítmico. Un barrido de
+  // filtro es lineal en escala log, así que acá se ve como un desplazamiento
+  // parejo. Un centroide sobre magnitud lineal quedaría dominado por los
+  // graves y casi no se movería.
+  let num = 0, den = 0;
+  for (let b = 0; b < NBANDAS; b++){ num += b * bandas[b]; den += bandas[b]; }
+  centroide = den > 1e-6 ? num / den / (NBANDAS - 1) : 0;
+}
+
 function readAudio(){
-  if (!analyser){ band.bass = band.mid = band.treble = band.rms = 0; return false; }
-  // Suavizado alto = más estable pero con retraso perceptible entre el golpe
-  // y la reacción. En vivo suele convenir bajarlo.
-  if (analyser.smoothingTimeConstant !== cfg.smoothing) analyser.smoothingTimeConstant = cfg.smoothing;
-  analyser.getByteFrequencyData(freqData);
+  if (!anFino){ band.bass = band.mid = band.treble = band.rms = 0; return false; }
+  // El suavizado solo aplica al analizador fino. El rápido va siempre en 0.
+  if (anFino.smoothingTimeConstant !== cfg.smoothing) anFino.smoothingTimeConstant = cfg.smoothing;
+
+  calcFlujo();
+  calcBandas();
+
+  // Las macro-bandas se siguen calculando sobre el espectro completo con los
+  // mismos límites de siempre, para no invalidar el tuneo ya hecho.
   const nyquist = audioCtx.sampleRate / 2;
-  const perBin = nyquist / freqData.length;
+  const perBin = nyquist / dbFino.length;
   const avg = (lo, hi) => {
     const a = Math.max(1, Math.floor(lo / perBin));
-    const b = Math.min(freqData.length - 1, Math.ceil(hi / perBin));
+    const b = Math.min(dbFino.length - 1, Math.ceil(hi / perBin));
     let s = 0;
-    for (let i = a; i <= b; i++) s += freqData[i];
-    return s / (b - a + 1) / 255;
+    for (let i = a; i <= b; i++) s += normDb(dbFino[i]);
+    return s / (b - a + 1);
   };
   const k = cfg.sensitivity;
   // Se guarda el valor SIN clampear además del clampeado: con solo el
@@ -1571,6 +1684,35 @@ const meterEls = {
   bass:[el('mB'), el('nB')], mid:[el('mM'), el('nM')],
   treble:[el('mT'), el('nT')], rms:[el('mR'), el('nR')]
 };
+/* Display de espectro. Tunear umbrales sin ver el análisis es a ciegas, y en
+   vivo es lo que te dice de un vistazo si la entrada está llegando bien. */
+const specCtx = el('spec').getContext('2d');
+const picoBanda = new Float32Array(NBANDAS);
+
+function pintarEspectro(hasAudio){
+  const w = el('spec').width, h = el('spec').height;
+  specCtx.clearRect(0, 0, w, h);
+  if (!hasAudio) return;
+
+  const paso = w / NBANDAS, ancho = paso - 2;
+  for (let b = 0; b < NBANDAS; b++){
+    const v = Math.min(1, bandas[b]);
+    picoBanda[b] = Math.max(v, picoBanda[b] - 0.012);
+    const x = b * paso;
+    // Tono según la posición en el espectro: graves cálidos, agudos fríos.
+    specCtx.fillStyle = 'hsl(' + Math.round(10 + (b / NBANDAS) * 190) + ' 75% 58%)';
+    specCtx.fillRect(x, h - v * h, ancho, v * h);
+    specCtx.fillStyle = 'rgba(232,230,225,.35)';
+    specCtx.fillRect(x, h - picoBanda[b] * h - 1, ancho, 1);
+  }
+
+  // Centroide: dónde está el "centro de gravedad" del sonido. Un barrido de
+  // filtro lo mueve de punta a punta.
+  const cx = centroide * w;
+  specCtx.fillStyle = '#e8e6e1';
+  specCtx.fillRect(cx - 1, 0, 2, h);
+}
+
 let uiClock = 0, frames = 0, fpsClock = 0;
 
 // Ventana deslizante del peor frame. El promedio esconde justo lo que
@@ -1612,6 +1754,7 @@ function paintUI(dt, hasAudio){
     num.classList.toggle('clip', peak[k] > 1);
   }
   el('led').classList.toggle('hit', beatFlash > 0.35);
+  pintarEspectro(hasAudio);
 }
 
 /* ========== 11. BUCLE ========== */
