@@ -180,6 +180,12 @@
   .modo-nota{
     margin-top:9px;font-size:9px;line-height:1.5;color:var(--ink-faint);
   }
+  .escenas{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line-soft)}
+  /* La escena pedida y la puesta se distinguen: una está esperando el 1 de la
+     próxima frase y la otra es la que se está viendo. */
+  .escenas .src.pendiente{
+    background:rgba(232,196,106,.14);color:#e8c46a;
+  }
 
   /* Estado de la sección. El color del nombre es redundante con el texto a
      propósito: en vivo se lee de reojo. */
@@ -328,6 +334,17 @@
     </div>
 
     <div class="group">
+      <div class="glabel">Escena</div>
+      <div class="escenas" id="escenas">
+        <button class="src" id="bEsc0">Tinta</button>
+        <button class="src" id="bEsc1">Pavel</button>
+        <button class="src" id="bEsc2">Espectro</button>
+        <button class="src" id="bEsc3">Humo</button>
+      </div>
+      <div class="modo-nota" id="escenaNota"></div>
+    </div>
+
+    <div class="group">
       <div class="glabel">Cómo entra la música</div>
       <div class="srcs two">
         <button class="src" id="bModOrg">Orgánico</button>
@@ -392,6 +409,8 @@
     <tr><td>1 · 2</td><td>Paleta Pavel · Tinta</td></tr>
     <tr><td>3 · 4</td><td>Modo orgánico · espectral</td></tr>
     <tr><td>D</td><td>Dinámica: subidas y drops</td></tr>
+    <tr><td>5 · 6 · 7 · 8</td><td>Escena Tinta · Pavel · Espectro · Humo</td></tr>
+    <tr><td>N</td><td>Escena siguiente</td></tr>
     <tr><td>B</td><td>Bloom</td></tr>
     <tr><td>S</td><td>Sunrays</td></tr>
     <tr><td>↑ ↓</td><td>Sensibilidad</td></tr>
@@ -2397,6 +2416,81 @@ for (const [sid, vid, key, fmt] of faders){
 }
 syncFaders();
 
+/* --- escenas ---
+   Un set de tres horas con un solo look se hace largo, y tocar ocho faders en
+   vivo no es una opción. Una escena es un paquete de parámetros con nombre.
+
+   Todas definen las MISMAS claves. Si una dejara alguna afuera, el valor de
+   la escena anterior quedaría colgado y la misma escena se vería distinta
+   según de dónde se viene, que es la peor clase de bug para algo que se
+   opera a oscuras.
+
+   No incluyen sensibilidad, respuesta, ganancia automática ni dinámica: eso
+   es calibración de la ENTRADA y se ajusta una vez por sala, no por tema.
+   Tampoco las resoluciones, porque cambiarlas vacía los búferes y el lienzo
+   parpadea en negro. */
+const ESCENAS = [
+  { id:'tinta', nombre:'Tinta', cfg:{
+      palette:'tinta', modo:'organico',
+      dissipation:0.45, viscosity:0.2, curl:45, splatSize:0.30, force:1.0,
+      hueDrift:0.25, umbralEspectro:1.2,
+      bloomIntensity:0.85, bloomThreshold:0.6, sunraysWeight:1.0 } },
+
+  { id:'pavel', nombre:'Pavel', cfg:{
+      palette:'pavel', modo:'organico',
+      dissipation:1.0, viscosity:0.2, curl:30, splatSize:0.28, force:1.0,
+      hueDrift:0.35, umbralEspectro:1.2,
+      bloomIntensity:0.8, bloomThreshold:0.6, sunraysWeight:1.0 } },
+
+  { id:'espectro', nombre:'Espectro', cfg:{
+      palette:'tinta', modo:'espectral',
+      dissipation:0.9, viscosity:0.25, curl:38, splatSize:0.22, force:1.1,
+      hueDrift:0.3, umbralEspectro:1.2,
+      bloomIntensity:0.9, bloomThreshold:0.55, sunraysWeight:0.8 } },
+
+  { id:'humo', nombre:'Humo', cfg:{
+      palette:'pavel', modo:'espectral',
+      dissipation:1.8, viscosity:0.6, curl:18, splatSize:0.45, force:0.8,
+      hueDrift:0.15, umbralEspectro:1.5,
+      bloomIntensity:0.6, bloomThreshold:0.7, sunraysWeight:1.2 } }
+];
+
+let escenaActual = 1, escenaPedida = -1;    // arranca en Pavel, los valores de fábrica
+
+function aplicarEscena(i){
+  escenaActual = i;
+  escenaPedida = -1;
+  Object.assign(cfg, ESCENAS[i].cfg);
+  syncFaders();
+  pintarEscenas();
+}
+
+/* El cambio espera al 1 de la próxima frase. Cambiar en la mitad de un compás
+   se ve como un error de la máquina; cambiar en el 1 se ve como parte de la
+   música, y es lo que hace un VJ a mano. Apretar dos veces la misma escena
+   fuerza el cambio ya, para cuando el tema no da la frase o hay apuro. */
+function pedirEscena(i){
+  // Pedir la escena que ya está puesta la vuelve a aplicar: es la forma de
+  // deshacer los faders que uno movió a mano sin acordarse de cuáles.
+  if (i === escenaActual && escenaPedida < 0){ aplicarEscena(i); return 'ya'; }
+  if (!reloj.activo || escenaPedida === i){ aplicarEscena(i); return 'ya'; }
+  escenaPedida = i;
+  pintarEscenas();
+  return 'en la frase';
+}
+
+// Cuántos pulsos faltan para el 1 de la próxima frase (16 pulsos).
+function faltanParaFrase(){
+  if (!reloj.activo) return 0;
+  const d = ((reloj.indice - reloj.uno) % 16 + 16) % 16;
+  return (16 - d) % 16 || 16;
+}
+
+for (let i = 0; i < ESCENAS.length; i++){
+  el('bEsc' + i).addEventListener('click', () => pedirEscena(i));
+}
+pintarEscenas();
+
 el('bClear').onclick = clearAll;
 el('bReset').onclick = () => { Object.assign(cfg, BASE); syncFaders(); initFramebuffers(); };
 
@@ -2499,6 +2593,11 @@ const ATAJOS = {
   3: () => { pulsar('bModOrg'); toast('Modo', 'ORGÁNICO'); },
   4: () => { pulsar('bModEsp'); toast('Modo', 'ESPECTRAL'); },
   d: () => { pulsar('bDin'); toast('Dinámica', cfg.dinamica ? 'ON' : 'OFF'); },
+  5: () => escenaPorTecla(0),
+  6: () => escenaPorTecla(1),
+  7: () => escenaPorTecla(2),
+  8: () => escenaPorTecla(3),
+  n: () => escenaPorTecla(((escenaPedida >= 0 ? escenaPedida : escenaActual) + 1) % ESCENAS.length),
   t: () => { const b = tapTempo(performance.now()); toast('Tap', b ? b.toFixed(0) + ' BPM' : '…'); },
   a: () => { tempoAutomatico(); toast('Tempo automático'); },
   ' ': () => toast(marcarUno(performance.now()) ? 'Marcado el 1' : 'Sin tempo enganchado'),
@@ -2506,6 +2605,12 @@ const ATAJOS = {
   arrowdown: () => nudgeSens(-0.1),
   '?': () => el('keys').classList.toggle('show')
 };
+
+function escenaPorTecla(i){
+  const cuando = pedirEscena(i);
+  toast('Escena ' + ESCENAS[i].nombre,
+        cuando === 'ya' ? 'YA' : faltanParaFrase() + ' PULSOS');
+}
 
 function nudgeSens(d){
   const s = el('sSens');
@@ -2570,6 +2675,18 @@ function pintarTempo(){
     ? 'Sin tempo enganchado'
     : (reloj.manual ? 'Tap · ' : '')
       + 'Compás ' + (reloj.compas + 1) + ' · pulso ' + (reloj.pulso + 1);
+}
+
+function pintarEscenas(){
+  for (let i = 0; i < ESCENAS.length; i++){
+    const b = el('bEsc' + i);
+    b.classList.toggle('on', i === escenaActual && escenaPedida < 0);
+    b.classList.toggle('pendiente', i === escenaPedida);
+  }
+  el('escenaNota').textContent = escenaPedida >= 0
+    ? 'Entra ' + ESCENAS[escenaPedida].nombre + ' en el 1 de la próxima frase ('
+      + faltanParaFrase() + ' pulsos). Apretala otra vez para ya.'
+    : ESCENAS[escenaActual].nombre + '. Sin tempo enganchado, el cambio es inmediato.';
 }
 
 const NOMBRE_ESTADO = { normal:'Normal', bajon:'Bajón', subida:'Subida', drop:'Drop' };
@@ -2655,7 +2772,13 @@ function frame(now){
   const hasAudio = readAudio();
   if (hasAudio) autoGain(dt);
   const beat = hasAudio ? detectBeat(now) : false;
-  seguirTempo(now, dt, hasAudio);
+  const pulso = seguirTempo(now, dt, hasAudio);
+  // El 1 de la frase: donde entra una escena pedida.
+  if (pulso && escenaPedida >= 0 && reloj.pulso === 0 && reloj.compas === 0){
+    const nombre = ESCENAS[escenaPedida].nombre;
+    aplicarEscena(escenaPedida);
+    toast('Escena', nombre.toUpperCase());
+  }
   seguirDinamica(now, dt, hasAudio);
   beatFlash = Math.max(0, beatFlash - dt * 5);
 

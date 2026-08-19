@@ -45,6 +45,8 @@ Se eligen desde el panel, arriba a la izquierda:
 | `1` · `2` | Paleta Pavel · Tinta |
 | `3` · `4` | Modo orgánico · espectral |
 | `D` | Dinámica: subidas y drops |
+| `5` … `8` | Escena Tinta · Pavel · Espectro · Humo |
+| `N` | Escena siguiente |
 | `B` | Bloom |
 | `S` | Sunrays |
 | `↑` `↓` | Sensibilidad |
@@ -118,6 +120,33 @@ se recupera solo sin recargar.
 - [ ] Verificar que la fuente de audio quedó bien elegida **después** de
       enchufar todo, no antes.
 
+## Escenas
+
+Cuatro paquetes de parámetros con nombre, en `5` a `8` o con `N` para ir
+pasando. Un set largo con un solo look se hace pesado, y tocar ocho faders en
+vivo no es una opción.
+
+| Escena | Qué es |
+|---|---|
+| **Tinta** | La referencia: azul y rojo, tinta que se acumula en capas, filamentos finos. |
+| **Pavel** | El look del proyecto original: color rotando por todo el círculo. |
+| **Espectro** | Modo espectral con la rampa de tinta: la armonía a la vista. |
+| **Humo** | Manchas anchas, poca vorticidad, mucha disolución. Para partes tranquilas. |
+
+**El cambio espera al 1 de la próxima frase**, no entra en cualquier momento:
+cambiar en la mitad de un compás se ve como un error de la máquina y cambiar
+en el 1 se ve como parte de la música. El panel dice cuántos pulsos faltan.
+Si hay apuro, apretá la misma tecla otra vez y entra ya. Sin tempo enganchado
+el cambio es inmediato.
+
+Apretar la escena que ya está puesta la vuelve a aplicar, que es la forma de
+deshacer los faders que moviste a mano sin acordarte de cuáles.
+
+Las escenas **no tocan** la sensibilidad, la respuesta, la ganancia automática
+ni la dinámica: eso es calibración de la entrada, se ajusta una vez por sala y
+no por tema. Tampoco las resoluciones, porque cambiarlas vacía los búferes y
+el lienzo parpadea.
+
 ## Cómo entra la música
 
 Dos modos, con `3` y `4`. Cambian de dónde sale la inyección continua;
@@ -183,6 +212,7 @@ Se apaga con `D` si preferís una respuesta pareja todo el tiempo.
 El panel muestra el nivel de graves, medios, agudos y nivel general, más un LED
 que se enciende con cada golpe detectado y la lectura de tempo. Debajo hay cuatro grupos de controles:
 
+- **Escena** — los cuatro paquetes con nombre.
 - **Cómo entra la música** — el selector de modo y el umbral del espectro.
 - **Reacción al audio** — sensibilidad, ganancia automática, dinámica, respuesta (cuánto
   suaviza el análisis: más bajo reacciona más rápido pero tiembla más), fuerza
