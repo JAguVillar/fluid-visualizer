@@ -1,0 +1,25 @@
+# Archivos de audio de prueba — se arrastran al proyecto para tunear
+# parámetros y no tienen por qué versionarse.
+*.mp3
+*.wav
+*.m4a
+*.ogg
+*.flac
+*.aac
+
+# Capturas y grabaciones de salida
+*.mp4
+*.webm
+*.gif
+
+# Sistema operativo
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+
+# Editores
+.vscode/
+.idea/
+*.swp
+*~
