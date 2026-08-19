@@ -210,7 +210,15 @@
       <div class="fader"><div class="top"><span class="nm">Fuerza del golpe</span><span class="vl" id="vForce"></span></div><input type="range" id="sForce" min="0" max="3" step="0.05"></div>
       <div class="fader"><div class="top"><span class="nm">Tamaño de la mancha</span><span class="vl" id="vSize"></span></div><input type="range" id="sSize" min="0.05" max="1" step="0.01"></div>
       <div class="fader"><div class="top"><span class="nm">Filamentos (agudos)</span><span class="vl" id="vCurl"></span></div><input type="range" id="sCurl" min="0" max="60" step="1"></div>
-      <div class="fader"><div class="top"><span class="nm">Movimiento del color</span><span class="vl" id="vHue"></span></div><input type="range" id="sHue" min="0" max="1" step="0.01"></div>
+    </div>
+
+    <div class="group">
+      <div class="glabel">Color</div>
+      <div class="srcs two">
+        <button class="src" id="bPalPavel">Pavel</button>
+        <button class="src" id="bPalTinta">Tinta</button>
+      </div>
+      <div class="fader" style="margin-top:12px"><div class="top"><span class="nm">Movimiento del color</span><span class="vl" id="vHue"></span></div><input type="range" id="sHue" min="0" max="1" step="0.01"></div>
     </div>
 
     <div class="group">
@@ -272,7 +280,7 @@ const BASE = {
   dissipation: 1.0, viscosity: 0.2,
   pressure: 0.8, iterations: 20,
   curl: 30, splatSize: 0.28,
-  sensitivity: 1.4, force: 1.0, hueDrift: 0.35,
+  sensitivity: 1.4, force: 1.0, hueDrift: 0.35, palette: 'pavel',
   bloom: true, bloomIntensity: 0.8, bloomThreshold: 0.6,
   sunrays: true, sunraysWeight: 1.0
 };
@@ -1027,6 +1035,43 @@ function hsv(h, s, v){
   }
 }
 
+/* --- paletas ---
+   Con el bloom activo la tinta se inyecta OSCURA y de saturación pura, y el
+   post-procesado es el que la vuelve vívida. Es al revés de lo intuitivo:
+   subir el brillo acá no da más color, da un núcleo quemado a blanco.
+   0.15 es la escala de generateColor() de Pavel. */
+const DYE_SCALE = 0.15;
+
+// Modo 'pavel': un color por vez que se renueva en el tiempo, no uno nuevo
+// por splat. Sin esto el color parpadea a 60 Hz y se ve como ruido.
+let paletteColor = hsv(Math.random(), 1, 1);
+let colorTimer = 0;
+
+function updatePaletteColor(dt){
+  // A hueDrift 0.35 el factor da 1.0, o sea el COLOR_UPDATE_SPEED 10 de Pavel.
+  colorTimer += dt * 10 * (0.3 + cfg.hueDrift * 2);
+  if (colorTimer >= 1){ colorTimer = 0; paletteColor = hsv(Math.random(), 1, 1); }
+}
+
+// Rampa azul → blanco → rojo: la referencia de tinta en agua de CONTEXT.md.
+// Se desatura hacia el centro, así que la energía media pasa por blanco.
+function inkRamp(e){
+  e = Math.min(1, Math.max(0, e));
+  const d = Math.abs(e - 0.5) * 2;
+  return hsv(e < 0.5 ? 0.60 : 0.98, 0.15 + d * 0.85, 1.0);
+}
+
+// `energy` ubica el color en la rampa (solo la usa la paleta tinta).
+// `gain` es el brillo relativo del splat sobre DYE_SCALE.
+// `fresh` fuerza un color nuevo en vez del vigente (para el golpe).
+function dyeColor(energy, gain, fresh){
+  const c = cfg.palette === 'tinta'
+    ? inkRamp(energy + Math.sin(hueBase * 6.283) * 0.12)
+    : (fresh ? hsv(Math.random(), 1, 1) : paletteColor);
+  const k = DYE_SCALE * gain;
+  return [c[0] * k, c[1] * k, c[2] * k];
+}
+
 const emitters = [
   { x:0.32, y:0.42, px:0.32, py:0.42, sx:0.31, sy:0.21, ox:0.0 },
   { x:0.66, y:0.58, px:0.66, py:0.58, sx:0.23, sy:0.29, ox:2.1 }
@@ -1044,12 +1089,13 @@ function driftEmitters(t){
 function emit(hasAudio, dt, t, beat){
   const radius = splatRadius();
   driftEmitters(t);
+  updatePaletteColor(dt);
 
   if (!hasAudio){
     // modo en reposo: corrientes suaves para que nunca quede quieto
     if (Math.random() < 0.09){
       const e = emitters[Math.random() < 0.5 ? 0 : 1];
-      const c = hsv(hueBase + Math.sin(t * 0.11) * 0.16, 0.85, 0.42);
+      const c = dyeColor(0.35 + Math.sin(t * 0.11) * 0.25, 0.8);
       splat(e.x, e.y, (e.x - e.px) * 900, (e.y - e.py) * 900, c, radius);
     }
     return;
@@ -1063,7 +1109,7 @@ function emit(hasAudio, dt, t, beat){
     for (const e of emitters){
       const dx = (e.x - e.px) * 700 + (Math.random() - 0.5) * push * 0.25;
       const dy = (e.y - e.py) * 700 + (Math.random() - 0.5) * push * 0.25;
-      const c = hsv(hueBase + band.mid * 0.42, 0.9 - band.rms * 0.28, 0.22 + band.bass * 0.62);
+      const c = dyeColor(band.bass, 0.5 + band.bass * 1.2);
       splat(e.x, e.y, dx, dy, c, radius);
     }
   }
@@ -1075,7 +1121,8 @@ function emit(hasAudio, dt, t, beat){
     e.ox += 1.9 + Math.random() * 2.4;
     const ang = Math.random() * Math.PI * 2;
     const mag = (0.5 + bassFast) * cfg.force * 5200;
-    const c = hsv(hueBase + 0.5 + band.treble * 0.3, 0.72, 0.5 + bassFast * 0.8);
+    // El golpe pide color nuevo, como el multipleSplats de Pavel.
+    const c = dyeColor(0.75 + band.treble * 0.25, 2 + bassFast * 4, true);
     splat(
       0.18 + Math.random() * 0.64,
       0.18 + Math.random() * 0.64,
@@ -1086,7 +1133,7 @@ function emit(hasAudio, dt, t, beat){
 
   // agudos → chispas finas
   if (band.treble > 0.34 && Math.random() < band.treble * 0.6){
-    const c = hsv(hueBase + 0.16, 0.35, band.treble * 0.85);
+    const c = dyeColor(0.5, band.treble * 1.5);
     splat(Math.random(), Math.random(), (Math.random()-0.5)*1400, (Math.random()-0.5)*1400, c, radius * 0.35);
   }
 }
@@ -1112,7 +1159,9 @@ function pointerEmit(){
   if (!ptr.down) return;
   const dx = (ptr.x - ptr.px) * 6000, dy = (ptr.y - ptr.py) * 6000;
   if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-  const c = hsv(hueBase + 0.33, 0.8, 0.55);
+  // Energía baja a propósito: en la paleta tinta el centro de la rampa es
+  // el blanco desaturado, y el arrastre queda mejor en el azul del extremo.
+  const c = dyeColor(0.15, 1.6);
   splat(ptr.x, ptr.y, dx, dy, c, splatRadius());
   ptr.px = ptr.x; ptr.py = ptr.y;
 }
@@ -1135,6 +1184,7 @@ const faders = [
 
 // Interruptores on/off. Comparten el estilo de los botones de fuente.
 const toggles = [['bBloom','bloom'], ['bSun','sunrays']];
+const palettes = [['bPalPavel','pavel'], ['bPalTinta','tinta']];
 
 function syncFaders(){
   for (const [sid, vid, key, fmt] of faders){
@@ -1142,6 +1192,7 @@ function syncFaders(){
     el(vid).textContent = fmt(cfg[key]);
   }
   for (const [bid, key] of toggles) el(bid).classList.toggle('on', cfg[key]);
+  for (const [bid, name] of palettes) el(bid).classList.toggle('on', cfg.palette === name);
 }
 
 for (const [bid, key] of toggles){
@@ -1149,6 +1200,10 @@ for (const [bid, key] of toggles){
     cfg[key] = !cfg[key];
     el(bid).classList.toggle('on', cfg[key]);
   });
+}
+
+for (const [bid, name] of palettes){
+  el(bid).addEventListener('click', () => { cfg.palette = name; syncFaders(); });
 }
 for (const [sid, vid, key, fmt] of faders){
   el(sid).addEventListener('input', e => {
@@ -1206,7 +1261,7 @@ for (let i = 0; i < 9; i++){
   splat(
     0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5,
     Math.cos(a) * 3000, Math.sin(a) * 3000,
-    hsv(0.55 + Math.random() * 0.14, 0.85, 0.55),
+    dyeColor(Math.random() * 0.45, 1.5, true),
     splatRadius(1.33)
   );
 }
