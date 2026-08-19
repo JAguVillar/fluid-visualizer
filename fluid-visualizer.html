@@ -617,7 +617,9 @@ function compile(type, src){
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
   return s;
 }
-const vs = compile(gl.VERTEX_SHADER, VERT);
+// Todo lo que sigue se recrea en initGL(): al perderse el contexto WebGL,
+// shaders, programas y búferes quedan inválidos y hay que rehacerlos.
+let vs, P = {}, vbo, ibo;
 
 function Program(fragSrc){
   const p = gl.createProgram();
@@ -635,33 +637,47 @@ function Program(fragSrc){
   return { program: p, u, use(){ gl.useProgram(p); } };
 }
 
-const P = {
-  copy:      Program(F_COPY),
-  splat:     Program(F_SPLAT),
-  advect:    Program(F_ADVECT),
-  curl:      Program(F_CURL),
-  vorticity: Program(F_VORTICITY),
-  divergence:Program(F_DIVERGENCE),
-  pressure:  Program(F_PRESSURE),
-  gradient:  Program(F_GRADIENT),
-  display:   Program(F_DISPLAY),
-  bloomPre:  Program(F_BLOOM_PREFILTER),
-  bloomBlur: Program(F_BLOOM_BLUR),
-  bloomFinal:Program(F_BLOOM_FINAL),
-  sunMask:   Program(F_SUNRAYS_MASK),
-  sunrays:   Program(F_SUNRAYS),
-  blur:      Program(F_BLUR)
-};
+// Reconstruye todo el estado GL desde cero. Se llama al arrancar y otra vez
+// después de una restauración de contexto.
+function initGL(){
+  // Las extensiones NO sobreviven a una pérdida de contexto. Sin volver a
+  // pedirlas, las texturas de punto flotante dejan de ser renderizables y
+  // TODOS los framebuffers quedan INCOMPLETE_ATTACHMENT.
+  gl.getExtension('EXT_color_buffer_float');
+  gl.getExtension('OES_texture_float_linear');
 
-// quad
-const vbo = gl.createBuffer();
-gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, -1,1, 1,1, 1,-1]), gl.STATIC_DRAW);
-const ibo = gl.createBuffer();
-gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0,1,2, 0,2,3]), gl.STATIC_DRAW);
-gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-gl.enableVertexAttribArray(0);
+  vs = compile(gl.VERTEX_SHADER, VERT);
+
+  P = {
+    copy:      Program(F_COPY),
+    splat:     Program(F_SPLAT),
+    advect:    Program(F_ADVECT),
+    curl:      Program(F_CURL),
+    vorticity: Program(F_VORTICITY),
+    divergence:Program(F_DIVERGENCE),
+    pressure:  Program(F_PRESSURE),
+    gradient:  Program(F_GRADIENT),
+    display:   Program(F_DISPLAY),
+    bloomPre:  Program(F_BLOOM_PREFILTER),
+    bloomBlur: Program(F_BLOOM_BLUR),
+    bloomFinal:Program(F_BLOOM_FINAL),
+    sunMask:   Program(F_SUNRAYS_MASK),
+    sunrays:   Program(F_SUNRAYS),
+    blur:      Program(F_BLUR)
+  };
+
+  // quad
+  vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, -1,1, 1,1, 1,-1]), gl.STATIC_DRAW);
+  ibo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0,1,2, 0,2,3]), gl.STATIC_DRAW);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(0);
+
+  ditherTex = createDitherTexture();
+}
 
 function blit(target){
   if (target == null){
@@ -731,7 +747,7 @@ function createDitherTexture(){
     attach(id){ gl.activeTexture(gl.TEXTURE0 + id); gl.bindTexture(gl.TEXTURE_2D, tex); return id; }
   };
 }
-const ditherTex = createDitherTexture();
+let ditherTex;   // la crea initGL()
 
 function dims(res){
   let ar = gl.drawingBufferWidth / gl.drawingBufferHeight;
@@ -1569,21 +1585,22 @@ function paintUI(dt, hasAudio){
 }
 
 /* ========== 11. BUCLE ========== */
-resize();
-addEventListener('resize', resize);
 
-// arranque: un poco de tinta para que no abra en negro
-for (let i = 0; i < 9; i++){
-  const a = Math.random() * Math.PI * 2;
-  splat(
-    0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5,
-    Math.cos(a) * 3000, Math.sin(a) * 3000,
-    dyeColor(Math.random() * 0.45, 1.5, true),
-    splatRadius(1.33)
-  );
+// Un poco de tinta para que no abra en negro. También se usa al recuperarse
+// de una pérdida de contexto, porque ahí los búferes vuelven vacíos.
+function semilla(){
+  for (let i = 0; i < 9; i++){
+    const a = Math.random() * Math.PI * 2;
+    splat(
+      0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5,
+      Math.cos(a) * 3000, Math.sin(a) * 3000,
+      dyeColor(Math.random() * 0.45, 1.5, true),
+      splatRadius(1.33)
+    );
+  }
 }
 
-let last = performance.now(), clock = 0;
+let last = performance.now(), clock = 0, rafId = 0;
 
 function frame(now){
   let dt = (now - last) / 1000;
@@ -1599,9 +1616,9 @@ function frame(now){
   emit(hasAudio, dt, clock, beat);
   pointerEmit();
 
-  // agudos abren los filamentos; el nivel general decide cuánto dura la tinta
-  // Rebaseado para que en reposo (treble = 0.12) dé exactamente cfg.curl, el
-  // valor fijo que usa Pavel. Con agudos al máximo llega a algo más del doble.
+  // Los agudos abren los filamentos y el nivel general decide cuánto dura la
+  // tinta. El 0.85 está elegido para que en reposo (treble = 0.12) el curl dé
+  // exactamente cfg.curl, el valor fijo que usa Pavel.
   const curlAmt = cfg.curl * (0.85 + (hasAudio ? band.treble : 0.12) * 1.25);
   const dissAmt = cfg.dissipation * (hasAudio ? (1.35 - band.rms * 0.85) : 1.0);
 
@@ -1609,7 +1626,43 @@ function frame(now){
   render();
   paintUI(dt, hasAudio);
 
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+
+/* --- pérdida y restauración del contexto WebGL ---
+   El driver puede resetear el contexto en cualquier momento, y es más
+   probable con la máquina caliente y un proyector conectado. Sin esto la
+   pantalla queda en negro de forma permanente hasta recargar. */
+function avisoContexto(texto){
+  const f = el('fatal');
+  f.style.display = texto ? 'grid' : 'none';
+  if (texto) f.textContent = texto;
+}
+
+canvas.addEventListener('webglcontextlost', e => {
+  // Sin preventDefault() el evento 'restored' no se dispara NUNCA.
+  e.preventDefault();
+  cancelAnimationFrame(rafId);
+  // Todos los objetos GL quedaron inválidos. Se sueltan las referencias para
+  // que freeFramebuffers() no intente borrar handles muertos.
+  dye = velocity = pressure = divergence = curlTex = null;
+  bloomTex = sunraysTex = sunraysTemp = null;
+  bloomChain = [];
+  avisoContexto('Se perdió el contexto de video. Recuperando…');
+});
+
+canvas.addEventListener('webglcontextrestored', () => {
+  initGL();
+  initFramebuffers();
+  semilla();
+  avisoContexto('');
+  last = performance.now();     // si no, el primer dt sería enorme
+  rafId = requestAnimationFrame(frame);
+});
+
+initGL();
+resize();
+addEventListener('resize', resize);
+semilla();
+rafId = requestAnimationFrame(frame);
 </script>
