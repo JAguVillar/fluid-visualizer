@@ -120,10 +120,18 @@
     position:absolute;inset:0 auto 0 0;width:0%;
     transition:width .045s linear;
   }
+  .bar i.lo {background:#ff6b4a}
+  .bar i.mid{background:#e8c46a}
+  .bar i.hi {background:#7dd3c0}
+  .bar i.lvl{background:#8f9dff}
+  /* Saturación: la señal entra tan caliente que todo se pega a 1.0 y el
+     visual pierde dinámica. Hay que bajar la sensibilidad. */
+  .bar i.clip{background:var(--hot);box-shadow:0 0 8px var(--hot)}
   .meter em{
     font-style:normal;font-size:9px;color:var(--ink-faint);
     font-variant-numeric:tabular-nums;text-align:right;
   }
+  .meter em.clip{color:var(--hot);font-weight:600}
   .beat{
     margin-top:10px;display:flex;align-items:center;gap:8px;
     font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint);
@@ -245,10 +253,10 @@
     <div class="group">
       <div class="glabel">Análisis</div>
       <div class="meters">
-        <div class="meter"><b>Graves</b><div class="bar"><i id="mB" style="background:#ff6b4a"></i></div><em id="nB">0</em></div>
-        <div class="meter"><b>Medios</b><div class="bar"><i id="mM" style="background:#e8c46a"></i></div><em id="nM">0</em></div>
-        <div class="meter"><b>Agudos</b><div class="bar"><i id="mT" style="background:#7dd3c0"></i></div><em id="nT">0</em></div>
-        <div class="meter"><b>Nivel</b><div class="bar"><i id="mR" style="background:#8f9dff"></i></div><em id="nR">0</em></div>
+        <div class="meter"><b>Graves</b><div class="bar"><i id="mB" class="lo"></i></div><em id="nB">0</em></div>
+        <div class="meter"><b>Medios</b><div class="bar"><i id="mM" class="mid"></i></div><em id="nM">0</em></div>
+        <div class="meter"><b>Agudos</b><div class="bar"><i id="mT" class="hi"></i></div><em id="nT">0</em></div>
+        <div class="meter"><b>Nivel</b><div class="bar"><i id="mR" class="lvl"></i></div><em id="nR">0</em></div>
       </div>
       <div class="beat"><span class="led" id="led"></span><span>Golpe detectado</span></div>
     </div>
@@ -1119,6 +1127,8 @@ el('bRestart').onclick = () => { if (audioEl){ audioEl.currentTime = 0; audioEl.
 
 /* --- lectura de bandas --- */
 const band = { bass:0, mid:0, treble:0, rms:0 };
+const raw  = { bass:0, mid:0, treble:0, rms:0 };   // sin clampear, para ver saturación
+const peak = { bass:0, mid:0, treble:0, rms:0 };   // retención de pico
 let bassFast = 0, bassSlow = 0, lastBeat = 0, beatFlash = 0;
 
 function readAudio(){
@@ -1134,10 +1144,15 @@ function readAudio(){
     return s / (b - a + 1) / 255;
   };
   const k = cfg.sensitivity;
-  band.bass   = Math.min(1, avg(20, 150)    * k);
-  band.mid    = Math.min(1, avg(150, 2000)  * k * 1.35);
-  band.treble = Math.min(1, avg(2000, 9000) * k * 2.2);
-  band.rms    = Math.min(1, avg(20, 12000)  * k * 1.5);
+  // Se guarda el valor SIN clampear además del clampeado: con solo el
+  // clampeado, el medidor se clava en 100 y no hay forma de distinguir
+  // "justo" de "diez veces pasado". Y con todo pegado a 1.0 el visual
+  // pierde dinámica sin que nada lo indique.
+  raw.bass   = avg(20, 150)    * k;
+  raw.mid    = avg(150, 2000)  * k * 1.35;
+  raw.treble = avg(2000, 9000) * k * 2.2;
+  raw.rms    = avg(20, 12000)  * k * 1.5;
+  for (const b in band) band[b] = Math.min(1, raw[b]);
   return true;
 }
 
@@ -1442,19 +1457,43 @@ const meterEls = {
 };
 let uiClock = 0, frames = 0, fpsClock = 0;
 
+// Ventana deslizante del peor frame. El promedio esconde justo lo que
+// importa acá: los tirones aislados y la degradación lenta por temperatura
+// a lo largo de la noche.
+const PEOR_VENTANA = 10;
+let peorMs = 0, peorClock = 0;
+
 function paintUI(dt, hasAudio){
   uiClock += dt;
   frames++; fpsClock += dt;
+
+  const ms = dt * 1000;
+  if (ms > peorMs) peorMs = ms;
+  peorClock += dt;
+  if (peorClock >= PEOR_VENTANA){ peorMs = ms; peorClock = 0; }
+
   if (fpsClock >= 0.5){
-    el('rate').textContent = Math.round(frames / fpsClock) + ' fps';
+    // "60 fps · 16.6/33.2 ms" = medio y peor de los últimos 10 s.
+    const medioMs = (fpsClock / frames) * 1000;
+    el('rate').textContent = Math.round(frames / fpsClock) + ' fps · '
+      + medioMs.toFixed(1) + '/' + peorMs.toFixed(1) + ' ms';
     frames = 0; fpsClock = 0;
   }
+
   if (uiClock < 0.05) return;
   uiClock = 0;
+
   for (const k in meterEls){
     const v = hasAudio ? band[k] : 0;
-    meterEls[k][0].style.width = (v * 100).toFixed(1) + '%';
-    meterEls[k][1].textContent = Math.round(v * 100);
+    const r = hasAudio ? raw[k] : 0;
+    peak[k] = Math.max(r, peak[k] - 0.02);      // caída lenta del pico
+    const [barra, num] = meterEls[k];
+    barra.style.width = (v * 100).toFixed(1) + '%';
+    // Rojo cuando el crudo pasa 1.0: es la señal de que hay que bajar
+    // la sensibilidad porque se está perdiendo dinámica.
+    barra.classList.toggle('clip', peak[k] > 1);
+    num.textContent = Math.round(r * 100);
+    num.classList.toggle('clip', peak[k] > 1);
   }
   el('led').classList.toggle('hit', beatFlash > 0.35);
 }
