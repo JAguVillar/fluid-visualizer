@@ -618,7 +618,8 @@ function createFBO(w, h, internal, format, type, filter){
   gl.clear(gl.COLOR_BUFFER_BIT);
   return {
     tex, fbo, w, h, tx: 1/w, ty: 1/h,
-    attach(id){ gl.activeTexture(gl.TEXTURE0 + id); gl.bindTexture(gl.TEXTURE_2D, tex); return id; }
+    attach(id){ gl.activeTexture(gl.TEXTURE0 + id); gl.bindTexture(gl.TEXTURE_2D, tex); return id; },
+    destroy(){ gl.deleteTexture(tex); gl.deleteFramebuffer(fbo); }
   };
 }
 
@@ -629,7 +630,8 @@ function createDouble(w, h, internal, format, type, filter){
     w, h, tx: 1/w, ty: 1/h,
     get read(){ return a; }, set read(v){ a = v; },
     get write(){ return b; }, set write(v){ b = v; },
-    swap(){ const t = a; a = b; b = t; }
+    swap(){ const t = a; a = b; b = t; },
+    destroy(){ a.destroy(); b.destroy(); }
   };
 }
 
@@ -668,6 +670,11 @@ function dims(res){
 }
 
 function initFramebuffers(){
+  // Se llama en cada resize y al mover los faders de resolución. Sin liberar
+  // lo anterior, cada llamada abandona el juego completo de texturas en la
+  // GPU — y con la cadena de bloom son bastantes más que antes.
+  freeFramebuffers();
+
   const s = dims(cfg.simRes);
   const d = dims(cfg.dyeRes);
   const F = gl.LINEAR;
@@ -678,6 +685,14 @@ function initFramebuffers(){
   curlTex    = createFBO   (s.w, s.h, gl.R16F,    gl.RED,  gl.HALF_FLOAT, gl.NEAREST);
 
   initPostFramebuffers();
+}
+
+function freeFramebuffers(){
+  for (const t of [dye, velocity, pressure, divergence, curlTex,
+                   bloomTex, sunraysTex, sunraysTemp, ...bloomChain]){
+    if (t) t.destroy();
+  }
+  bloomChain = [];
 }
 
 function initPostFramebuffers(){
