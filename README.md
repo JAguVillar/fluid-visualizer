@@ -43,6 +43,7 @@ Se eligen desde el panel, arriba a la izquierda:
 | `F` | Pantalla completa |
 | `H` | Mostrar u ocultar el panel |
 | `1` · `2` | Paleta Pavel · Tinta |
+| `3` · `4` | Modo orgánico · espectral |
 | `B` | Bloom |
 | `S` | Sunrays |
 | `↑` `↓` | Sensibilidad |
@@ -116,6 +117,26 @@ se recupera solo sin recargar.
 - [ ] Verificar que la fuente de audio quedó bien elegida **después** de
       enchufar todo, no antes.
 
+## Cómo entra la música
+
+Dos modos, con `3` y `4`. Cambian de dónde sale la inyección continua;
+la percusión —golpe, caja, hats— es la misma en los dos.
+
+- **Orgánico** — dos emisores recorren la pantalla y los graves los empujan.
+  Es el modo original: lee el groove y el peso, y con eso alcanza para
+  percusión y para música densa donde no hay una melodía que seguir.
+- **Espectral** — cada banda entra por su lugar en un anillo, de graves a
+  agudos. Un acorde deja tres o cuatro chorros a la vez y un barrido de filtro
+  los corre alrededor; el centroide sube y baja el anillo entero, así que
+  abrir un filtro levanta la imagen. Es el modo para música con melodía o
+  armonía a la vista.
+
+Solo entran los **picos** del espectro, no las 24 bandas: un pico es una nota
+o una parcial, y el resto es la falda del mismo sonido. El fader **Umbral del
+espectro** decide cuánto tiene que sobresalir una banda para entrar —más alto,
+menos chorros y más limpio; más bajo, más detalle y más riesgo de que se
+mezcle todo a gris—. Entran seis a la vez como máximo.
+
 ## Tempo
 
 El panel muestra el tempo estimado en BPM, cuatro puntos con la posición dentro
@@ -140,6 +161,7 @@ Un tempo puesto con el tap sobrevive a que se corte la entrada de audio.
 El panel muestra el nivel de graves, medios, agudos y nivel general, más un LED
 que se enciende con cada golpe detectado y la lectura de tempo. Debajo hay cuatro grupos de controles:
 
+- **Cómo entra la música** — el selector de modo y el umbral del espectro.
 - **Reacción al audio** — sensibilidad, ganancia automática, respuesta (cuánto
   suaviza el análisis: más bajo reacciona más rápido pero tiembla más), fuerza
   del golpe, tamaño de la mancha y filamentos.

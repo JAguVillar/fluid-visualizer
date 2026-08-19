@@ -177,6 +177,9 @@
     grid-column:1/-1;margin-top:5px;
     font-size:9px;letter-spacing:.06em;color:var(--ink-faint);
   }
+  .modo-nota{
+    margin-top:9px;font-size:9px;line-height:1.5;color:var(--ink-faint);
+  }
 
   /* ---- faders ---- */
   .fader{margin-bottom:12px}
@@ -304,6 +307,16 @@
     </div>
 
     <div class="group">
+      <div class="glabel">Cómo entra la música</div>
+      <div class="srcs two">
+        <button class="src" id="bModOrg">Orgánico</button>
+        <button class="src" id="bModEsp">Espectral</button>
+      </div>
+      <div class="modo-nota" id="modoNota"></div>
+      <div class="fader" style="margin-top:12px"><div class="top"><span class="nm">Umbral del espectro</span><span class="vl" id="vUmb"></span></div><input type="range" id="sUmb" min="0.6" max="2.5" step="0.05"></div>
+    </div>
+
+    <div class="group">
       <div class="glabel">Reacción al audio</div>
       <div class="fader"><div class="top"><span class="nm">Sensibilidad</span><span class="vl" id="vSens"></span></div><input type="range" id="sSens" min="0.2" max="4" step="0.05"></div>
       <div class="srcs one" style="margin-bottom:12px"><button class="src" id="bAuto">Ganancia automática</button></div>
@@ -355,6 +368,7 @@
     <tr><td>F</td><td>Pantalla completa</td></tr>
     <tr><td>H</td><td>Mostrar u ocultar el panel</td></tr>
     <tr><td>1 · 2</td><td>Paleta Pavel · Tinta</td></tr>
+    <tr><td>3 · 4</td><td>Modo orgánico · espectral</td></tr>
     <tr><td>B</td><td>Bloom</td></tr>
     <tr><td>S</td><td>Sunrays</td></tr>
     <tr><td>↑ ↓</td><td>Sensibilidad</td></tr>
@@ -402,7 +416,9 @@ const BASE = {
   sensitivity: 1.4, force: 1.0, hueDrift: 0.35, palette: 'pavel',
   bloom: true, bloomIntensity: 0.8, bloomThreshold: 0.6,
   sunrays: true, sunraysWeight: 1.0,
-  autoGain: false, smoothing: 0.72
+  autoGain: false, smoothing: 0.72,
+  modo: 'organico',      // 'organico' | 'espectral': de dónde sale la inyección continua
+  umbralEspectro: 1.2    // cuánto tiene que sobresalir una banda para entrar
 };
 const cfg = Object.assign({}, BASE);
 
@@ -1848,6 +1864,95 @@ function driftEmitters(t){
   }
 }
 
+/* --- inyección espectral ---
+   El modo orgánico traduce la música a UNA magnitud: los graves empujan, los
+   agudos abren filamentos. Eso alcanza para la percusión y borra todo lo
+   demás — dos temas con el mismo groove y distinta armonía se ven igual.
+
+   Acá cada banda entra por su cuenta, ubicada en un anillo por frecuencia.
+   Un acorde deja tres o cuatro chorros a la vez; un barrido de filtro los
+   corre alrededor del anillo. Es la misma información que muestra el
+   espectro del panel, pero inyectada en el fluido en vez de dibujada. */
+
+const TAU = Math.PI * 2;
+// No cierra la vuelta: la costura hace legible dónde empieza el grave y
+// termina el agudo. Un círculo entero los pega y el anillo se lee como
+// decoración en vez de como espectro.
+const VUELTA = 0.86;
+
+const anillo = { cx: 0.5, cy: 0.5, giro: 0 };
+const picoBandaFluido = new Float32Array(NBANDAS);
+const ordenPicos = new Int32Array(NBANDAS);
+
+/* Tope de chorros simultáneos. El umbral filtra por NIVEL y esto por CANTIDAD,
+   que son dos formas distintas de hacer puré: medido con un espectro denso de
+   picos alternados, el umbral deja pasar los doce y el anillo escupe de todos
+   lados a la vez. Con la rampa de tinta eso son doce colores contiguos
+   mezclándose en el centro, que da gris. Seis ya es un acorde ancho. */
+const MAX_CHORROS = 6;
+
+/* Solo entran los PICOS del espectro, no las 24 bandas. Inyectar todo hace
+   puré: 24 chorros de colores contiguos se mezclan a gris en dos segundos y
+   el fluido no distingue nada. Un pico es una parcial o una nota; el resto
+   es la falda del filtro de esa misma nota. */
+function emitirEspectro(dt, t, radius){
+  let media = 0;
+  for (let b = 0; b < NBANDAS; b++) media += bandas[b];
+  media /= NBANDAS;
+  // Umbral RELATIVO a la propia media del espectro: así se autocalibra al
+  // volumen y al brillo del tema, igual que el detector de onsets.
+  const umbral = media * cfg.umbralEspectro + 0.02;
+
+  // El centroide sube y baja el anillo entero: un barrido de filtro deja de
+  // ser un cambio de color y pasa a ser un movimiento.
+  const objetivoY = 0.5 + (centroide - 0.5) * 0.55;
+  anillo.cy += (objetivoY - anillo.cy) * Math.min(1, dt * 1.6);
+  anillo.cx = 0.5 + Math.sin(t * 0.13) * 0.07;
+  anillo.giro += dt * 0.09;
+
+  // Un anillo en coordenadas normalizadas es una elipse en pantalla ancha.
+  const aspecto = canvas.height / canvas.width;
+
+  for (let b = 0; b < NBANDAS; b++){
+    const v = bandas[b];
+    const izq = b > 0 ? bandas[b - 1] : 0;
+    const der = b < NBANDAS - 1 ? bandas[b + 1] : 0;
+    const fuerza = (v > izq && v >= der && v > umbral) ? v - umbral : 0;
+    // Suavizado por banda: sin esto un pico que oscila alrededor del umbral
+    // prende y apaga a 60 Hz y se ve como ruido, no como una nota.
+    picoBandaFluido[b] += (fuerza - picoBandaFluido[b]) * Math.min(1, dt * 18);
+  }
+
+  /* Se ordenan las bandas por fuerza y entran las seis primeras. Un piso por
+     valor no alcanza: en un espectro de picos parejos todos empatan con el
+     sexto y pasan los doce igual. */
+  for (let i = 0; i < NBANDAS; i++) ordenPicos[i] = i;
+  for (let i = 1; i < NBANDAS; i++){
+    const v = ordenPicos[i], e = picoBandaFluido[v];
+    let j = i - 1;
+    while (j >= 0 && picoBandaFluido[ordenPicos[j]] < e){ ordenPicos[j + 1] = ordenPicos[j]; j--; }
+    ordenPicos[j + 1] = v;
+  }
+
+  for (let i = 0; i < MAX_CHORROS; i++){
+    const b = ordenPicos[i], e = picoBandaFluido[b];
+    if (e < 0.004) break;
+
+    const u = b / (NBANDAS - 1);
+    const ang = anillo.giro + u * VUELTA * TAU;
+    const rad = 0.17 + e * 0.10;
+    const dx = Math.cos(ang), dy = Math.sin(ang);
+    const x = anillo.cx + dx * rad * aspecto;
+    const y = anillo.cy + dy * rad;
+
+    // Empuje radial hacia afuera: el anillo escupe, no revuelve. Lo que
+    // revuelve es la vorticidad, que ya viene de los agudos.
+    const mag = e * cfg.force * 2600;
+    const c = dyeColor(u, 0.45 + e * 2.2);
+    splat(x, y, dx * mag, dy * mag, c, radius * (0.45 + e * 0.9));
+  }
+}
+
 function emit(hasAudio, dt, t, beat){
   const radius = splatRadius();
   driftEmitters(t);
@@ -1865,8 +1970,13 @@ function emit(hasAudio, dt, t, beat){
 
   hueBase += band.mid * cfg.hueDrift * dt * 0.9 + dt * 0.008;
 
+  // La inyección CONTINUA es lo que cambia entre modos. La percusión —golpe,
+  // caja, hats— es la misma en los dos: es el esqueleto rítmico, no el color
+  // del tema, y apagarla en un modo dejaría la mitad de la música afuera.
+  if (cfg.modo === 'espectral') emitirEspectro(dt, t, radius);
+
   // graves → empuje continuo desde los emisores que van a la deriva
-  if (band.bass > 0.05){
+  else if (band.bass > 0.05){
     const push = band.bass * band.bass * cfg.force * 3400;
     for (const e of emitters){
       const dx = (e.x - e.px) * 700 + (Math.random() - 0.5) * push * 0.25;
@@ -1959,12 +2069,18 @@ const faders = [
   ['sBInt','vBInt','bloomIntensity', v => v.toFixed(2)],
   ['sBThr','vBThr','bloomThreshold', v => v.toFixed(2)],
   ['sSunW','vSunW','sunraysWeight',  v => v.toFixed(2)],
-  ['sSmo','vSmo','smoothing',        v => v.toFixed(2)]
+  ['sSmo','vSmo','smoothing',        v => v.toFixed(2)],
+  ['sUmb','vUmb','umbralEspectro',   v => v.toFixed(2) + '×']
 ];
 
 // Interruptores on/off. Comparten el estilo de los botones de fuente.
 const toggles = [['bBloom','bloom'], ['bSun','sunrays'], ['bAuto','autoGain']];
 const palettes = [['bPalPavel','pavel'], ['bPalTinta','tinta']];
+const modos = [['bModOrg','organico'], ['bModEsp','espectral']];
+const NOTA_MODO = {
+  organico: 'Dos emisores a la deriva, empujados por los graves.',
+  espectral: 'Cada banda entra por su lugar en un anillo; el centroide lo sube y lo baja.'
+};
 
 function syncFaders(){
   for (const [sid, vid, key, fmt] of faders){
@@ -1973,6 +2089,8 @@ function syncFaders(){
   }
   for (const [bid, key] of toggles) el(bid).classList.toggle('on', cfg[key]);
   for (const [bid, name] of palettes) el(bid).classList.toggle('on', cfg.palette === name);
+  for (const [bid, name] of modos) el(bid).classList.toggle('on', cfg.modo === name);
+  el('modoNota').textContent = NOTA_MODO[cfg.modo];
 }
 
 for (const [bid, key] of toggles){
@@ -1984,6 +2102,9 @@ for (const [bid, key] of toggles){
 
 for (const [bid, name] of palettes){
   el(bid).addEventListener('click', () => { cfg.palette = name; syncFaders(); });
+}
+for (const [bid, name] of modos){
+  el(bid).addEventListener('click', () => { cfg.modo = name; syncFaders(); });
 }
 for (const [sid, vid, key, fmt] of faders){
   el(sid).addEventListener('input', e => {
@@ -2093,6 +2214,8 @@ const ATAJOS = {
   s: () => { pulsar('bSun');   toast('Sunrays', cfg.sunrays ? 'ON' : 'OFF'); },
   1: () => { pulsar('bPalPavel'); toast('Paleta', 'PAVEL'); },
   2: () => { pulsar('bPalTinta'); toast('Paleta', 'TINTA'); },
+  3: () => { pulsar('bModOrg'); toast('Modo', 'ORGÁNICO'); },
+  4: () => { pulsar('bModEsp'); toast('Modo', 'ESPECTRAL'); },
   t: () => { const b = tapTempo(performance.now()); toast('Tap', b ? b.toFixed(0) + ' BPM' : '…'); },
   a: () => { tempoAutomatico(); toast('Tempo automático'); },
   ' ': () => toast(marcarUno(performance.now()) ? 'Marcado el 1' : 'Sin tempo enganchado'),
