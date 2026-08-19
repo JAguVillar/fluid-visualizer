@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Banco de pruebas — motor musical</title>
+<style>
+  body{background:#0b0b0c;color:#e8e6e1;font:13px/1.6 ui-monospace,Consolas,monospace;padding:24px}
+  pre{white-space:pre-wrap}
+  .ok{color:#7dd3c0} .mal{color:#ff6b4a}
+</style>
+<pre id="out">corriendo…</pre>
+<script>
+const SR = 48000;
+const out = document.getElementById('out');
+const log = (t, clase) => {
+  out.innerHTML += '\n' + (clase ? '<span class="' + clase + '">' + t + '</span>' : t);
+  console.log('[test] ' + t);
+};
+
+/* ---------- se carga el motor DEL ARCHIVO QUE SE ENVÍA ----------
+   No una copia: se extrae el bloque de análisis del HTML real y se evalúa,
+   así el banco no puede quedar probando otra cosa que lo que corre en vivo. */
+async function cargarMotor(cfg){
+  const html = await (await fetch('../fluid-visualizer.html')).text();
+  const ini = html.indexOf('/* --- motor de análisis --- */');
+  const fin = html.indexOf('/* ========== 8. COLOR Y EMISORES');
+  if (ini < 0 || fin < 0) throw new Error('no se encontró el bloque de análisis');
+  const src = html.slice(ini, fin);
+
+  const elFalso = () => ({ value:1, max:'4', min:'0.2', textContent:'', style:{} });
+  const api = new Function('cfg', 'el', src + `
+    return { readAudio, detectBeat, seguirTempo, construirBordes, tapTempo, marcarUno,
+             tempoAutomatico, estimarPeriodo, reloj, flujo, band, golpes,
+             det:{kick:detKick, caja:detCaja, hat:detHat},
+             odf, odfLin, estimarFase, puntaje, prior, energiaODF,
+             seguirDinamica, din, raw, get lastBeat(){ return lastBeat; },
+             get odfIdx(){ return odfIdx; },
+             lineal(){ const a=new Float32Array(ODF_LEN); for(let i=0;i<ODF_LEN;i++) a[i]=odf[(odfIdx+i)%ODF_LEN]; return a; },
+             ODF_HZ, LAG_MIN, LAG_MAX, CONF_MIN };
+  `)(cfg, elFalso);
+  return api;
+}
+
+/* ---------- síntesis de batería ----------
+   La envolvente va ANTES del filtro, para que el transitorio quede limitado
+   en banda como en un sample real. Al revés el ataque es un escalón de banda
+   infinita y el flujo espectral mide algo que no existe en la música. */
+async function unShot(tipo){
+  const dur = 0.5, ctx = new OfflineAudioContext(1, Math.ceil(dur * SR), SR);
+  const g = ctx.createGain();
+  g.connect(ctx.destination);
+
+  if (tipo === 'kick'){
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(110, 0);
+    o.frequency.exponentialRampToValueAtTime(45, 0.06);
+    g.gain.setValueAtTime(1, 0);
+    g.gain.exponentialRampToValueAtTime(0.001, 0.14);
+    o.connect(g); o.start(0); o.stop(dur);
+  } else {
+    const n = ctx.createBufferSource();
+    const b = ctx.createBuffer(1, Math.ceil(dur * SR), SR);
+    const d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    n.buffer = b;
+    const env = ctx.createGain();
+    const f = ctx.createBiquadFilter();
+    if (tipo === 'caja'){
+      env.gain.setValueAtTime(1, 0);
+      env.gain.exponentialRampToValueAtTime(0.001, 0.16);
+      // Q amplia deja pasar tanto grave como un bombo: medido, el cuerpo de
+      // una caja así metía 0.86 en la banda de 20-150 Hz. Una caja real casi
+      // no tiene nada ahí.
+      f.type = 'bandpass'; f.frequency.value = 2200; f.Q.value = 1.6;
+      const cuerpo = ctx.createOscillator(), cg = ctx.createGain();
+      cuerpo.frequency.value = 190;
+      cg.gain.setValueAtTime(0.22, 0);
+      cg.gain.exponentialRampToValueAtTime(0.001, 0.07);
+      cuerpo.connect(cg); cg.connect(g); cuerpo.start(0); cuerpo.stop(dur);
+    } else if (tipo === 'hat'){
+      env.gain.setValueAtTime(1, 0);
+      env.gain.exponentialRampToValueAtTime(0.001, 0.05);
+      f.type = 'highpass'; f.frequency.value = 8500; f.Q.value = 0.7;
+    } else { // crash: acento ancho y largo para el 1
+      env.gain.setValueAtTime(1, 0);
+      env.gain.exponentialRampToValueAtTime(0.001, 0.45);
+      f.type = 'highpass'; f.frequency.value = 3000; f.Q.value = 0.5;
+    }
+    n.connect(env); env.connect(f); f.connect(g);
+    n.start(0);
+  }
+  const buf = await ctx.startRendering();
+  return buf.getChannelData(0);
+}
+
+let SHOTS = null;
+async function prepararShots(){
+  SHOTS = { kick: await unShot('kick'), caja: await unShot('caja'),
+            hat: await unShot('hat'), crash: await unShot('crash') };
+}
+
+// Mezcla los golpes de un patrón en un buffer plano.
+function armarPista(eventos, dur){
+  const x = new Float32Array(Math.ceil(dur * SR));
+  for (const [t, tipo, amp] of eventos){
+    const s = SHOTS[tipo], off = Math.round(t * SR);
+    for (let i = 0; i < s.length; i++){
+      const j = off + i;
+      if (j >= 0 && j < x.length) x[j] += s[i] * amp;
+    }
+  }
+  return x;
+}
+
+/* Patrón de baile: bombo en cada pulso, caja en 2 y 4, hats en corcheas.
+   `acento` pone un crash en el 1 de cada compás, que es la única
+   información real sobre dónde cae el 1 en un cuatro por cuatro parejo. */
+function patron(bpm, dur, opts){
+  opts = opts || {};
+  const P = 60 / bpm, ev = [], pulsos = [];
+  let i = 0;
+  for (let t = 0.2; t < dur; t += P, i++){
+    pulsos.push(t);
+    if (opts.dnb){
+      if (i % 4 === 0 || i % 4 === 2) ev.push([t, 'kick', 1]);
+      if (i % 4 === 1 || i % 4 === 3) ev.push([t, 'caja', 0.9]);
+    } else {
+      ev.push([t, 'kick', 1]);
+      if (i % 4 === 1 || i % 4 === 3) ev.push([t, 'caja', 0.85]);
+    }
+    ev.push([t, 'hat', 0.35]);
+    ev.push([t + P / 2, 'hat', 0.6]);
+    if (opts.acento && i % 4 === 0) ev.push([t, 'crash', 0.8]);
+  }
+  return { ev, pulsos, P };
+}
+
+// Pad sin percusión: swells lentos de ruido filtrado. No hay pulso que
+// encontrar, así que la compuerta de confianza tiene que quedarse cerrada.
+function pad(dur){
+  const x = new Float32Array(Math.ceil(dur * SR));
+  let y = 0;
+  for (let i = 0; i < x.length; i++){
+    y = y * 0.995 + (Math.random() * 2 - 1) * 0.005;      // ruido paso bajo
+    const t = i / SR;
+    x[i] = y * (0.5 + 0.5 * Math.sin(t * 0.7)) * 8;
+  }
+  return x;
+}
+
+function azar(dur){
+  let semilla = 12345;
+  const rnd = () => (semilla = (semilla * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const ev = [];
+  let t = 0.2;
+  while (t < dur){
+    const r = rnd();
+    ev.push([t, r < 0.35 ? 'kick' : (r < 0.6 ? 'caja' : 'hat'), 0.5 + rnd() * 0.5]);
+    t += 0.08 + rnd() * 0.42;
+  }
+  return armarPista(ev, dur);
+}
+
+async function padTonal(dur, nivel){
+  const ctx = new OfflineAudioContext(1, Math.ceil(dur * SR), SR);
+  const g = ctx.createGain();
+  g.gain.value = nivel;
+  g.connect(ctx.destination);
+  // Un acorde menor con las octavas, sin ataque: sostenido puro.
+  for (const f of [220, 261.6, 329.6, 440, 523.2]){
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth'; o.frequency.value = f;
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0, 0);
+    og.gain.linearRampToValueAtTime(0.2, 1.5);       // entra despacio
+    o.connect(og); og.connect(g); o.start(0); o.stop(dur);
+  }
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 2500;
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+// Riser: ruido con pasaaltos que sube. Es lo que mueve el centroide.
+async function barridoAgudo(dur, f0, f1, nivel){
+  const ctx = new OfflineAudioContext(1, Math.ceil(dur * SR), SR);
+  const n = ctx.createBufferSource();
+  const b = ctx.createBuffer(1, Math.ceil(dur * SR), SR);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  n.buffer = b;
+  const f = ctx.createBiquadFilter();
+  f.type = 'highpass'; f.Q.value = 0.7;
+  f.frequency.setValueAtTime(f0, 0);
+  f.frequency.exponentialRampToValueAtTime(f1, dur);
+  const g = ctx.createGain(); g.gain.value = nivel;
+  n.connect(f); f.connect(g); g.connect(ctx.destination);
+  n.start(0);
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+async function padFiltrado(dur, f0, f1, nivel){
+  const ctx = new OfflineAudioContext(1, Math.ceil(dur * SR), SR);
+  const n = ctx.createBufferSource();
+  const b = ctx.createBuffer(1, Math.ceil(dur * SR), SR);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  n.buffer = b;
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass'; f.Q.value = 0.7;
+  f.frequency.setValueAtTime(f0, 0);
+  f.frequency.exponentialRampToValueAtTime(f1, dur);
+  const g = ctx.createGain();
+  g.gain.value = nivel;
+  n.connect(f); f.connect(g); g.connect(ctx.destination);
+  n.start(0);
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+/* Arco de un tema: ocho compases normales, un bajón sin bombo, una subida con
+   el filtro abriendo y los ataques amontonándose, y el drop. */
+async function arco(bpm){
+  const P = 60 / bpm, dur = 34;
+  const x = new Float32Array(Math.ceil(dur * SR));
+  const ev = [];
+  const mezclar = (fuente, desde, ganancia) => {
+    const off = Math.round(desde * SR);
+    for (let i = 0; i < fuente.length; i++){
+      const j = off + i;
+      if (j < x.length) x[j] += fuente[i] * ganancia;
+    }
+  };
+
+  // 0-8 s: normal
+  for (let t = 0.2, i = 0; t < 8; t += P, i++){
+    ev.push([t, 'kick', 1]);
+    if (i % 4 === 1 || i % 4 === 3) ev.push([t, 'caja', 0.85]);
+    ev.push([t, 'hat', 0.35]); ev.push([t + P/2, 'hat', 0.6]);
+  }
+  // 8-18 s: bajón, sin bombo, pad parejo y hats espaciados
+  mezclar(await padTonal(10, 0.5), 8, 1);
+  for (let t = 8; t < 18; t += P * 2) ev.push([t, 'hat', 0.3]);
+
+  // 18-26 s: subida, el filtro abre y los ataques se amontonan
+  mezclar(await padTonal(8, 0.45), 18, 1);
+  mezclar(await barridoAgudo(8, 900, 9000, 0.10), 18, 1);
+  let paso = P / 2;
+  for (let t = 18; t < 26; t += paso){
+    ev.push([t, 'hat', 0.55]);
+    if (t > 23.5) ev.push([t, 'caja', 0.45]);
+    paso = Math.max(P / 4, paso * 0.93);      // redoble que acelera
+  }
+  // 26-34 s: drop y vuelta a lo normal
+  for (let t = 26, i = 0; t < dur; t += P, i++){
+    ev.push([t, 'kick', 1.2]);
+    if (i % 4 === 1 || i % 4 === 3) ev.push([t, 'caja', 0.9]);
+    ev.push([t, 'hat', 0.4]); ev.push([t + P/2, 'hat', 0.6]);
+  }
+
+  const pista = armarPista(ev, dur);
+  for (let i = 0; i < x.length; i++) x[i] += pista[i];
+  return { x, dur };
+}
+
+/* ---------- corrida ----------
+   Se avanza el contexto offline con suspend/resume: cada 1/60 s se detiene el
+   render, se corre un frame de análisis igual que en el bucle real y se sigue.
+   Es determinista y no necesita activación del usuario. */
+async function correr(muestras, dur, ganancia, cfgExtra, gancho){
+  const cfg = Object.assign({ smoothing:0.72, sensitivity:1.4, autoGain:false }, cfgExtra);
+  const api = await cargarMotor(cfg);
+
+  const ctx = new OfflineAudioContext(1, Math.ceil(dur * SR), SR);
+  const buf = ctx.createBuffer(1, muestras.length, SR);
+  buf.getChannelData(0).set(muestras);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const g = ctx.createGain();
+  g.gain.value = ganancia;
+
+  const anRapido = ctx.createAnalyser();
+  anRapido.fftSize = 2048; anRapido.smoothingTimeConstant = 0;
+  const anFino = ctx.createAnalyser();
+  anFino.fftSize = 4096; anFino.smoothingTimeConstant = cfg.smoothing;
+  src.connect(g); g.connect(anRapido); g.connect(anFino); g.connect(ctx.destination);
+
+  // El bloque extraído lee estas variables del ámbito global.
+  window.audioCtx = ctx;
+  window.anRapido = anRapido; window.anFino = anFino;
+  window.dbRapido = new Float32Array(anRapido.frequencyBinCount);
+  window.dbFino = new Float32Array(anFino.frequencyBinCount);
+  window.dbPrevio = new Float32Array(anRapido.frequencyBinCount).fill(-100);
+  api.construirBordes();
+
+  const pulsosReloj = [], serie = [];
+  const dt = 1 / 60;
+  let previoIndice = 0, previoActivo = false, tLock = -1;
+
+  for (let t = 0.05; t < dur - 0.05; t += dt){
+    ctx.suspend(t).then(() => {
+      const now = ctx.currentTime * 1000;
+      api.readAudio();
+      api.detectBeat(now);
+      api.seguirTempo(now, dt, true);
+      api.seguirDinamica(now, dt, true);
+      if (gancho) gancho(api, ctx.currentTime, now);
+      const r = api.reloj;
+      if (r.activo && r.indice !== previoIndice){
+        pulsosReloj.push({ t: (r.prox - r.periodo) / 1000, pulso: r.pulso, compas: r.compas });
+      }
+      if (r.activo && !previoActivo && tLock < 0) tLock = ctx.currentTime;
+      previoIndice = r.indice; previoActivo = r.activo;
+      serie.push({ t: ctx.currentTime, bpm: r.bpm, conf: r.conf, activo: r.activo,
+                   estado: api.din.estado, tension: api.din.tension, descarga: api.din.descarga });
+      ctx.resume();
+    });
+  }
+  src.start(0);
+  await ctx.startRendering();
+  return { api, pulsosReloj, serie, tLock };
+}
+
+// Error de fase: para cada pulso real, distancia al pulso del reloj más cercano.
+function errorFase(pulsosReloj, pulsosReales, desde){
+  const errs = [];
+  for (const tr of pulsosReales){
+    if (tr < desde) continue;
+    let mejor = Infinity;
+    for (const p of pulsosReloj){
+      const d = Math.abs(p.t - tr);
+      if (d < mejor) mejor = d;
+    }
+    if (mejor < Infinity) errs.push(mejor * 1000);
+  }
+  errs.sort((a, b) => a - b);
+  return { n: errs.length, mediana: errs[errs.length >> 1] || 0, peor: errs[errs.length - 1] || 0 };
+}
+
+const f1 = x => (x === undefined || x === null || isNaN(x)) ? '—' : x.toFixed(1);
+
+async function pruebaTempo(nombre, bpm, ganancia, opts){
+  const dur = (opts && opts.dur) || 20;
+  const { ev, pulsos } = patron(bpm, dur, opts);
+  const r = await correr(armarPista(ev, dur), dur, ganancia, null);
+  const finales = r.serie.filter(s => s.t > dur - 5 && s.activo);
+  const bpmFinal = finales.length ? finales[finales.length - 1].bpm : NaN;
+  const confMedia = finales.length ? finales.reduce((a, s) => a + s.conf, 0) / finales.length : 0;
+  const fase = errorFase(r.pulsosReloj, pulsos, r.tLock < 0 ? 0 : r.tLock + 2);
+  const err = Math.abs(bpmFinal - bpm);
+  const bien = err < bpm * 0.02 && fase.mediana < 60;
+  log(nombre.padEnd(26) + ' bpm ' + f1(bpmFinal) + ' (real ' + bpm + ', error ' + f1(err) + ')'
+      + ' · enganche ' + f1(r.tLock) + ' s'
+      + ' · fase mediana ' + f1(fase.mediana) + ' ms / peor ' + f1(fase.peor)
+      + ' · conf ' + confMedia.toFixed(3), bien ? 'ok' : 'mal');
+  return r;
+}
+
+async function main(){
+  await prepararShots();
+  log('--- tempo, fase y enganche ---');
+  await pruebaTempo('house 90 BPM x1', 90, 1, {});
+  await pruebaTempo('house 128 BPM x1', 128, 1, {});
+  await pruebaTempo('house 128 BPM x0.2', 128, 0.2, {});
+  await pruebaTempo('house 128 BPM x3', 128, 3, {});
+  await pruebaTempo('dnb 174 BPM x1', 174, 1, { dnb:true });
+
+  log('\n--- cambio de tempo (128 -> 140 a los 12 s) ---');
+  {
+    const dur = 26, a = patron(128, 12, {}), ev = a.ev.slice(), pulsos = a.pulsos.slice();
+    const b = patron(140, dur - 12, {});
+    for (const [t, tipo, amp] of b.ev) ev.push([t + 12, tipo, amp]);
+    for (const t of b.pulsos) pulsos.push(t + 12);
+    const r = await correr(armarPista(ev, dur), dur, 1, null);
+    const tras = r.serie.filter(s => s.t > 12 && s.activo && Math.abs(s.bpm - 140) < 2.8);
+    const reenganche = tras.length ? tras[0].t - 12 : NaN;
+    const fin = r.serie.filter(s => s.activo).pop();
+    const ok = fin && Math.abs(fin.bpm - 140) < 2.8;
+    log('128 -> 140'.padEnd(26) + ' bpm final ' + f1(fin && fin.bpm)
+        + ' · reenganche ' + f1(reenganche) + ' s', ok ? 'ok' : 'mal');
+  }
+
+  log('\n--- compuerta: música sin pulso ---');
+  for (const [nombre, hacer] of [['pad sin percusión', pad], ['golpes al azar', azar]]){
+    const dur = 20;
+    const r = await correr(hacer(dur), dur, 1, null);
+    const enganchados = r.serie.filter(s => s.activo).length;
+    const confs = r.serie.map(s => s.conf).filter(c => c > 0);
+    const confMax = confs.length ? Math.max.apply(null, confs) : 0;
+    log(nombre.padEnd(26) + ' frames enganchado ' + enganchados + '/' + r.serie.length
+        + ' · conf máx ' + confMax.toFixed(3) + ' (umbral ' + r.api.CONF_MIN + ')',
+        enganchados === 0 ? 'ok' : 'mal');
+  }
+
+  log('\n--- el 1 del compás, marcado a mano ---');
+  {
+    const dur = 26, bpm = 128, { ev, pulsos } = patron(bpm, dur, {});
+    let iUno = 0;
+    while (pulsos[iUno] < 10 || iUno % 4 !== 0) iUno++;
+    const objetivo = pulsos[iUno];
+    let marcado = false;
+    const r = await correr(armarPista(ev, dur), dur, 1, null, (api, tSeg, now) => {
+      if (!marcado && tSeg >= objetivo) marcado = api.marcarUno(now);
+    });
+    const tras = r.pulsosReloj.filter(q => q.t > objetivo + 0.5);
+    let aciertos = 0;
+    for (const q of tras){
+      let mejor = 0, d = Infinity;
+      for (let i = 0; i < pulsos.length; i++){
+        const dd = Math.abs(pulsos[i] - q.t);
+        if (dd < d){ d = dd; mejor = i; }
+      }
+      if (mejor % 4 === q.pulso) aciertos++;
+    }
+    log('marca en el 1'.padEnd(26) + ' pulsos alineados ' + aciertos + '/' + tras.length
+        + ' · marcado en t=' + f1(objetivo) + ' s',
+        tras.length > 20 && aciertos === tras.length ? 'ok' : 'mal');
+  }
+
+  log('\n--- tap tempo ---');
+  {
+    const dur = 16, bpm = 128, { ev, pulsos } = patron(bpm, dur, {});
+    let i0 = 0;
+    while (pulsos[i0] < 8) i0++;
+    const golpecitos = [pulsos[i0], pulsos[i0+1], pulsos[i0+2], pulsos[i0+3]];
+    const hechos = golpecitos.map(() => false);
+    let bpmTap = 0;
+    const r = await correr(armarPista(ev, dur), dur, 1, null, (api, tSeg, now) => {
+      for (let i = 0; i < golpecitos.length; i++){
+        if (!hechos[i] && tSeg >= golpecitos[i]){ hechos[i] = true; bpmTap = api.tapTempo(now) || bpmTap; }
+      }
+    });
+    // El tap pone el tempo Y el 1: el primer golpecito es el 1 de la serie.
+    const tras = r.pulsosReloj.filter(q => q.t > golpecitos[3] + 0.2);
+    const desfase = tras.length ? Math.min.apply(null, tras.map(q => {
+      let d = Infinity;
+      for (const t of pulsos) d = Math.min(d, Math.abs(q.t - t));
+      return d;
+    })) * 1000 : 999;
+    log('tap sobre 128 BPM'.padEnd(26) + ' bpm ' + f1(bpmTap)
+        + ' · manual ' + r.api.reloj.manual + ' · desfase mín ' + f1(desfase) + ' ms',
+        bpmTap && Math.abs(bpmTap - bpm) < 4 && r.api.reloj.manual ? 'ok' : 'mal');
+  }
+
+  log('\n--- dinámica: bajón, subida y drop ---');
+  {
+    const { x, dur } = await arco(128);
+    const r = await correr(x, dur, 1, null);
+    const enTramo = (a, b, e) => {
+      const f = r.serie.filter(s => s.t >= a && s.t <= b);
+      return f.length ? f.filter(s => s.estado === e).length / f.length : 0;
+    };
+    const dropEn = r.serie.find(s => s.estado === 'drop' && s.t > 25);
+    const tensionMax = Math.max.apply(null, r.serie.filter(s => s.t > 18 && s.t < 26.5).map(s => s.tension));
+    const cronologia = [];
+    let previo = '';
+    for (const s of r.serie){ if (s.estado !== previo){ cronologia.push(s.estado + '@' + s.t.toFixed(1)); previo = s.estado; } }
+
+    log('bajón (12-17 s)'.padEnd(26) + ' ' + (enTramo(12, 17, 'bajon') * 100).toFixed(0) + '% de los frames',
+        enTramo(12, 17, 'bajon') > 0.7 ? 'ok' : 'mal');
+    log('subida (21-25.5 s)'.padEnd(26) + ' ' + (enTramo(21, 25.5, 'subida') * 100).toFixed(0) + '% · tensión máx ' + tensionMax.toFixed(2),
+        enTramo(21, 25.5, 'subida') > 0.4 && tensionMax > 0.35 ? 'ok' : 'mal');
+    log('drop'.padEnd(26) + ' ' + (dropEn ? 'en t=' + dropEn.t.toFixed(1) + ' s (audio en 26.0)' : 'NO disparó'),
+        dropEn && dropEn.t < 27.5 ? 'ok' : 'mal');
+    log('vuelve a normal'.padEnd(26) + ' ' + (enTramo(30, 33, 'normal') * 100).toFixed(0) + '% de los frames',
+        enTramo(30, 33, 'normal') > 0.8 ? 'ok' : 'mal');
+    log('cronología'.padEnd(26) + ' ' + cronologia.join(' → '));
+  }
+
+  log('\nlisto.');
+}
+
+main().catch(e => log('EXPLOTÓ: ' + (e && e.stack || e), 'mal'));
+</script>

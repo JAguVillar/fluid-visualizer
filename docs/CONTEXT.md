@@ -14,6 +14,8 @@ Referencia visual buscada: fotografía macro de tinta en agua, azul/rojo sobre n
 
 **Entregable actual:** `fluid-visualizer.html` — un solo archivo, sin build, sin dependencias, sin red. Se abre con doble clic.
 
+Al lado hay un banco de pruebas (`tests/`) que corre en el navegador y no forma parte del entregable: extrae el motor de análisis del propio HTML y lo mide contra material sintético. Ver §8.
+
 ---
 
 ## 2. Decisiones ya tomadas (no reabrir sin motivo)
@@ -32,7 +34,8 @@ Referencia visual buscada: fotografía macro de tinta en agua, azul/rojo sobre n
 
 ## 3. Estructura del archivo
 
-El HTML está dividido en bloques comentados y numerados. Buscá el comentario para ubicarte:
+El HTML está dividido en bloques comentados y numerados. Buscá el comentario
+para ubicarte:
 
 ```
 /* ========== 1. CONTEXTO WEBGL2 ========== */   detección de capacidades + pantalla de error
@@ -41,11 +44,15 @@ El HTML está dividido en bloques comentados y numerados. Buscá el comentario p
 /* ========== 4. UTILIDADES GL ========== */     initGL, compile, Program, blit, createFBO, createDouble
 /* ========== 5. BÚFERES DE SIMULACIÓN ========== */  initFramebuffers, dims, resize
 /* ========== 6. PASOS DE LA SIMULACIÓN ========== */ splat, step, render, clearAll
-/* ========== 7. AUDIO ========== */             fuentes, dispositivos, bandas, golpe, auto-ganancia
-/* ========== 8. COLOR Y EMISORES ========== */  paletas, dyeColor, emitters, emit  ← el mapeo artístico vive acá
+/* ========== 7. AUDIO ========== */             fuentes y motor de análisis  ← el bloque más grande
+        --- motor de análisis ---   bandas, flujo, centroide, onsets
+        --- auto-ganancia ---
+        --- grilla de tempo ---     envolvente, autocorrelación, fase, reloj, tap
+        --- dinámica ---            bajones, subidas y drops
+/* ========== 8. COLOR Y EMISORES ========== */  paletas, dyeColor, anillo espectral, emit  ← el mapeo artístico
 /* ========== 9. PUNTERO ========== */           interacción con mouse/touch
-/* ========== 10. PANEL ========== */            faders, toggles, medidores, plegado
-/* ========== 10b. PRESENTACIÓN ========== */     fullscreen, atajos, avisos, cursor, wake lock
+/* ========== 10. PANEL ========== */            faders, toggles, escenas, medidores, plegado
+/* ========== 10b. PRESENTACIÓN ========== */    fullscreen, atajos, avisos, cursor, wake lock
 /* ========== 11. BUCLE ========== */            rAF + pérdida/restauración de contexto
 ```
 
@@ -105,75 +112,308 @@ Portado del `render()` de Pavel. Corre después de `step()`:
 
 ---
 
-## 5. El pipeline de audio
+## 5. El motor de análisis
+
+Todo vive en el bloque 7, que es el más grande del archivo. Adentro hay cuatro
+sub-bloques marcados con comentarios: **motor de análisis**, **auto-ganancia**,
+**grilla de tempo** y **dinámica**.
 
 ```
-fuente → AnalyserNode (fftSize 2048, smoothing = cfg.smoothing) → getByteFrequencyData → bandas
+fuente ──> entrada ──> anRapido  fft 2048 (≈43 ms), smoothing 0     -> flujo, onsets
+                   └─> anFino    fft 4096 (≈85 ms), smoothing cfg   -> bandas, centroide, medidores
 ```
 
-La fuente puede ser un archivo, la captura de pestaña, o cualquier entrada del sistema elegida en el `<select>` del panel — micrófono, interfaz USB desde un mixer, o un dispositivo virtual tipo VB-Cable. `enumerateDevices()` devuelve las entradas **sin etiqueta** mientras no se haya concedido el permiso, así que `useMic()` repuebla la lista después de conectar.
+**Dos analizadores porque las necesidades son opuestas** y un solo nodo no
+puede servir a las dos: la detección de onsets quiere ventana corta y CERO
+suavizado —suavizar destruye justo el transitorio del que vive—, y el detalle
+melódico quiere ventana larga para separar bandas vecinas. El fader
+*Respuesta* (`cfg.smoothing`) afecta **solo al fino**.
 
-`cfg.smoothing` sale del fader "Respuesta" (antes fijo en 0.72). Más alto es más estable pero agrega retraso perceptible entre el golpe y la reacción; en vivo suele convenir bajarlo.
+El espectro se lee en dB con `getFloatFrequencyData`. El camino de bytes
+cuantiza a 8 bits y recorta todo lo que supere `maxDecibels`, que era una de
+las fuentes del problema de saturación. `DB_PISO` y `DB_TECHO` replican el
+rango por defecto del camino anterior para no invalidar el tuneo hecho.
 
-Con `sampleRate` de 48 kHz y 1024 bins, cada bin cubre ~23.4 Hz. La función `avg(lo, hi)` convierte hertz a índice de bin, así que las bandas siguen siendo correctas si el contexto abre a 44.1 kHz.
+La fuente puede ser un archivo, la captura de pestaña o cualquier entrada del
+sistema elegida en el `<select>` — micrófono, interfaz USB desde un mixer o un
+dispositivo virtual tipo VB-Cable. `enumerateDevices()` devuelve las entradas
+**sin etiqueta** mientras no se haya concedido el permiso, así que `useMic()`
+repuebla la lista después de conectar.
 
-### Bandas y sus multiplicadores
+### Qué produce
 
-```js
-bass   = avg(20, 150)    * k
-mid    = avg(150, 2000)  * k * 1.35
-treble = avg(2000, 9000) * k * 2.2
-rms    = avg(20, 12000)  * k * 1.5
+| Salida | Qué es |
+|---|---|
+| `bandas[24]` | 24 bandas logarítmicas de 30 Hz a 16 kHz (≈ tercio de octava, como percibe el oído) |
+| `centroide` | centro de gravedad espectral, **sobre el índice de banda** |
+| `flujo.{grave,medio,agudo,total}` | flujo espectral rectificado a media onda: mide CAMBIO, no nivel |
+| `nivel.{grave,medio,agudo}` | nivel en las mismas bandas del flujo, medido en el analizador RÁPIDO |
+| `golpes.{kick,caja,hat}` | onsets por instrumento, un frame de duración |
+| `band` / `raw` / `peak` | macro-bandas para los medidores y para el mapeo viejo |
+| `reloj` | la grilla de tempo (ver abajo) |
+| `din` | el estado de la sección (ver abajo) |
+
+El centroide se calcula sobre el índice de banda, que ya es logarítmico: un
+barrido de filtro es lineal en escala log, así que se ve como un
+desplazamiento parejo. Sobre magnitud lineal quedaría dominado por los graves
+y casi no se movería.
+
+`nivel` se mide en el analizador rápido y no en el fino porque tiene que ser
+del mismo instante que el flujo: el fino tiene ventana de 85 ms y suavizado,
+así que en el frame del transitorio todavía no subió.
+
+### Detección de onsets
+
+Un detector por grupo, con umbral sobre la **mediana móvil** de las últimas 40
+muestras y no sobre la media, porque los picos que se quieren detectar inflan
+la media y suben el umbral justo cuando no conviene.
+
+```
+bombo   30–100 Hz     refractario 110 ms   factor 2.5   piso 0.6
+caja    1200–4500 Hz  refractario  90 ms   factor 1.8   piso 4.0
+hats    7000–14000 Hz refractario  50 ms   factor 2.5   piso 0.1
 ```
 
-`k` es `cfg.sensitivity`. Los multiplicadores por banda compensan que la energía espectral cae con la frecuencia — sin ellos los agudos nunca llegarían a valores útiles. Todo se clampea a 1.
+Tres cosas que se descubrieron midiendo y que no son obvias:
 
-### Detección de golpe
+- **Hace falta REARME.** Sin él, un golpe cuyo flujo se sostiene —el barrido
+  de altura de un bombo mueve el pico entre bins durante decenas de ms—
+  redispara cada vez que vence el refractario: 52 detecciones para 18 golpes.
+  Hay que volver a caer bajo el umbral para poder disparar de nuevo.
+- **Las bandas van donde cada instrumento DOMINA, no donde vive.** Un
+  transitorio percusivo es de banda ancha, así que bandas contiguas se llenan
+  de diafonía.
+- **A la caja se le pasa la señal ya discriminada** (`medio − agudo × 0.6`) en
+  vez de filtrar su salida: medido sobre instrumentos aislados, una caja tiene
+  medio y agudo parejos (razón 1.05) y un hat tiene el doble arriba (0.50).
+  Filtrar la salida le consumiría el rearme en cada hat.
 
-Dos seguidores exponenciales del mismo valor con constantes distintas:
+El flujo decide **cuándo** y la energía decide **cuán fuerte**: el flujo está
+en dominio dB y entre golpes hay silencio, así que vale aproximadamente
+(pico_dB − piso) y entre velocidad 1.0 y 0.15 hay apenas 16 dB sobre un span
+de 70. La fuerza es aproximada —0.68 de media en golpes fuertes contra 0.57 en
+flojos, con dispersión alta— y alcanza para que el visual varíe, no para
+inferir la dinámica de la ejecución.
 
-```js
-bassFast += (band.bass - bassFast) * 0.55;   // reacciona en ~2 frames
-bassSlow += (band.bass - bassSlow) * 0.045;  // promedio móvil, ~1.5 s
-hit = bassFast > bassSlow * 1.32 && bassFast > 0.11 && (now - lastBeat) > 110;
+**Limitación conocida:** la caja acumula falsos con entrada muy caliente o a
+tempo alto. Es la fuga residual de los hats.
+
+### La grilla de tempo
+
+```
+envolvente de onsets a 100 Hz → autocorrelación de lag fraccionario
+→ fase por tren de pulsos → reloj enganchado → compases y frases
 ```
 
-Es un umbral **relativo al nivel reciente**, no absoluto, así que se auto-calibra al volumen y a la densidad del tema. Los 110 ms de refractario evitan doble disparo en el decay del kick. Umbral máximo útil ≈ 200 BPM.
+Los onsets dicen cuándo pegó algo; la grilla dice **dónde está el pulso**. Sin
+ella todo efecto llega después del golpe y no se puede anticipar nada.
 
-Esto es detección de onset, **no** seguimiento de tempo. No hay fase ni grilla de beats. Si se necesita sincronía real habría que agregar un histograma de intervalos entre onsets.
+**La envolvente no puede ser el flujo total.** Al sumar bin por bin, un hi-hat
+mueve cientos de bins y un bombo unas decenas, así que el pulso queda
+enterrado bajo las corcheas: medido a 128 BPM, el flujo total da un pico igual
+de alto en cada corchea y la autocorrelación se engancha a 85 BPM, que son
+tres corcheas. Va la suma de las tres bandas ya normalizadas por su ancho, con
+el grave pesando 1.5.
+
+**El lag se evalúa fraccionario**, interpolando la envolvente. Con casillas de
+10 ms, un pulso de 468.75 ms (128 BPM) no cae en ninguna casilla entera y el
+pico se reparte entre dos: con lags enteros el error es de 1.1 BPM y a 174 BPM
+directamente gana el múltiplo equivocado.
+
+**La ambigüedad de octava no la resuelve la suma de armónicos sola.** Con caja
+en 2 y 4 la señal repite cada DOS pulsos, así que el pico de medio tempo es
+legítimamente más alto: a 174 BPM, 1.281 contra 1.158. Lo da vuelta una
+campana en octavas centrada en 130 BPM (0.91 contra 0.80). El precio: un tema
+lento con corcheas parejas puede leerse al doble. Para eso está el tap.
+
+**La confianza es la ALTURA del pico**, no cuánto sobresale del promedio del
+rango. La razón pico/promedio parece la medida natural y no sirve: con media
+cero y el prior multiplicando, el promedio puede dar negativo —medido, −1205
+en un enganche perfecto y +460 en un pad sin pulso—. La altura ya está
+normalizada por la energía de la envolvente: 1 si la señal se repite idéntica
+cada periodo, 0 si no se parece en nada.
+
+El umbral de 0.75 parte la distancia medida entre los dos lados: música con
+pulso da 0.91 a 1.35 y material sin pulso —un pad de ruido, y los mismos
+golpes colocados al azar— llega a 0.61 y 0.42 en el pico de toda una corrida.
+Para enganchar de cero hacen falta **dos estimaciones seguidas** por encima;
+ya enganchado alcanza con una, para no perder un cambio de tema.
+
+El reloj no aplica la estimación de golpe: corrige **un cuarto por vez**, tanto
+el periodo como la fase. Eso hace que una medición aislada mala no lo
+descoloque y que un cambio real de tempo lo arrastre igual en pocos segundos.
+Por debajo del umbral sigue **en rueda libre** —una mezcla larga no borra el
+tempo— y recién a los 6 s sin confianza se declara sin tempo.
+
+**El 1 del compás no se detecta solo.** La heurística evidente —el 1 es el
+pulso con más energía— se probó y no se sostiene: con un crash sobre el 1, el
+flujo de ese pulso supera al siguiente apenas 1.24× en agudos y 1.02× en
+graves, por la misma compresión logarítmica que limita la fuerza del golpe.
+Un umbral que no salte con ruido necesita 1.35×. En un cuatro por cuatro los
+cuatro pulsos suenan casi igual: no es un límite del método sino de la
+información que hay. El 1 lo marca la barra espaciadora.
+
+Cuesta 0.48 ms cada 250 ms, medido. El barrido va de a un paso entero porque
+con medio paso sube a 1.28 ms y esto corre dentro del bucle de 60 fps.
+
+**Límites:** rango 85–175 BPM; reenganche de un cambio de 12 BPM en 6.4 s;
+error de tempo ≤ 0.5 BPM y fase mediana bajo 16 ms en 15× de rango de
+ganancia. **El tempo se pierde en un bajón largo** —no hay onsets con qué
+medirlo— y puede volver mal: medido, enganchó a 171 BPM después de un
+breakdown de 18 s. Por eso ninguna decisión importante depende de la grilla
+estando el bombo ausente.
+
+### La dinámica: bajones, subidas y drops
+
+Cuatro estados —`normal`, `bajon`, `subida`, `drop`— sobre cuatro señales que
+ya estaban: nivel, graves, centroide y densidad de ataques. Cada una tiene un
+seguidor rápido (0.35 s) y uno lento (20 s), y lo que decide es la **relación**
+entre los dos: un umbral absoluto dependería del tema, del volumen y de la
+mezcla, que es lo que no se puede fijar de antemano en vivo.
+
+El seguidor lento tiene que ser **más lento que las secciones**: con 7 s se
+acomodaba dentro de un bajón de diez y la condición se apagaba sola a la
+mitad. Y mientras calienta (8 s) **copia al rápido** en vez de arrancar de
+cero: si no, los primeros segundos parecen una subida gigante —todo crece
+desde 0— y medido disparaba subida a los 3.1 s y drop a los 4.4 con música
+pareja.
+
+Las razones se miden sobre `raw` y no sobre `band`: el clampeado a 1 aplasta
+justo las razones que se comparan. Es el mismo bug que tenía el detector de
+golpe, en otro lugar.
+
+**El brillo sube también en el bajón**, por una razón mecánica: cuando se va
+el bombo, el centroide trepa solo porque desaparecieron los graves. Medianas
+por sección en un arco completo:
+
+| | Δbrillo | ataques× | nivel× |
+|---|---|---|---|
+| normal | 0.00 | 1.00 | 1.00 |
+| bajón | 0.16 | 0.24 | 1.10 |
+| subida | 0.13 | 1.20 | 1.90 |
+| tras el drop | −0.11 | 1.17 | 0.75 |
+
+Así que el brillo no separa un bajón de una subida y era la señal sobre la que
+estaba montada la detección. Lo que sí separa es el **nivel** contra su
+promedio de veinte segundos y la **densidad de ataques**.
+
+**Un drop no se puede decidir en un frame.** El cuerpo de una caja mete un
+pico de graves tan grande como un bombo, y una alfombra de redoble denso da
+nivel sostenido durante dos segundos. Hacen falta las tres: nivel sostenido,
+impacto **relativo al pico** —un cuatro por cuatro cae a la mitad entre golpe y
+golpe, una alfombra apenas se mueve— y 0.6 s de persistencia. El retardo es el
+precio de que un drop se defina por lo que viene DESPUÉS.
+
+Se probó exigir que los golpes cayeran **en la grilla de tempo**, que es la
+diferencia musical de fondo entre un redoble y un bombo, y se descarta: el
+tempo se pierde justo en el bajón y vuelve mal, así que la condición fallaba
+cuando hacía falta y se comía el drop de verdad.
+
+La salida es un escalar, `din.tension` (0..1), más `din.descarga` para el golpe
+del drop y `din.estalla` como bandera de un solo uso que consume `emit()`.
 
 ---
 
 ## 6. El mapeo audio → visual
 
-Vive en `emit()` (bloque 8) y en las tres líneas de modulación del bucle (bloque 11). **Esta es la parte artística; el resto es infraestructura.**
+Vive en `emit()` (bloque 8) y en las líneas de modulación del bucle (bloque
+11). **Esta es la parte artística; el resto es infraestructura.**
 
-| Señal | Destino | Detalle |
-|---|---|---|
-| graves | magnitud del empuje | elevada al cuadrado: `band.bass * band.bass`. Hace que el kick destaque y el ruido de fondo se ignore. |
-| medios | rotación del hue y saturación | `hueBase` avanza acumulativamente, nunca se resetea |
-| agudos | vorticidad + chispas | `curlAmt = cfg.curl * (0.85 + treble * 1.25)`, rebaseado para que en reposo dé exactamente `cfg.curl` |
-| nivel general | disipación **inversa** | `dissAmt = cfg.dissipation * (1.35 - rms * 0.85)` → en el silencio la tinta se disuelve, en el drop se acumula |
-| onset | salto de emisor + mancha grande | el emisor cambia su offset de fase y aparece una mancha en posición aleatoria |
+### Los dos modos de inyección
+
+`cfg.modo` decide de dónde sale la inyección **continua**. La percusión —golpe,
+caja, hats— es la misma en los dos: es el esqueleto rítmico, y apagarla en un
+modo dejaría la mitad de la música afuera.
+
+**Orgánico** (el original): dos emisores recorren la pantalla con sumas de
+senos de frecuencias inconmensurables y los graves los empujan. Lee el groove
+y el peso; no lee la armonía.
+
+**Espectral**: cada banda entra por su lugar en un anillo, de graves a agudos,
+empujando radialmente hacia afuera. Un acorde deja tres o cuatro chorros a la
+vez; un barrido de filtro los corre alrededor. El centroide sube y baja el
+anillo entero, así que abrir un filtro deja de ser un cambio de color y pasa a
+ser un movimiento.
+
+Tres cosas hacen que el modo espectral se vea como música y no como un
+ecualizador:
+
+- **Entran solo los PICOS del espectro.** Un pico es una nota o una parcial; lo
+  contiguo es la falda del filtro de esa misma nota. Inyectar las 24 bandas es
+  puré: colores vecinos mezclándose a gris en dos segundos.
+- **Umbral relativo a la media del propio espectro**, así se autocalibra al
+  volumen y al brillo del tema. Es el fader *Umbral del espectro*.
+- **Tope de seis chorros simultáneos**, que es otra forma de puré —una por
+  nivel y otra por cantidad— y hace falta atacar las dos: medido con un
+  espectro de picos alternados, el umbral deja pasar los doce. El tope tiene
+  que ser por **orden** y no por valor: con picos parejos todos empatan con el
+  sexto y pasan los doce igual.
+
+El anillo no cierra la vuelta (0.86 de giro). La costura hace legible dónde
+empieza el grave y termina el agudo; con el círculo entero los extremos se
+pegan y se lee como decoración.
+
+### Qué modula cada señal
+
+| Señal | Destino |
+|---|---|
+| graves | magnitud del empuje, elevada al cuadrado (el kick destaca, el ruido de fondo se ignora) |
+| medios | rotación del hue y saturación; `hueBase` avanza acumulativamente |
+| agudos | vorticidad: `curl × (0.85 + treble × 1.25)`, rebaseado para que en reposo dé exactamente `cfg.curl` |
+| nivel general | disipación **inversa**: en el silencio la tinta se disuelve, en el drop se acumula |
+| onset de bombo | salto de emisor + mancha grande con color nuevo |
+| onset de caja | cizalla lateral: el bombo empuja radialmente, así que un gesto horizontal hace que el backbeat se LEA distinto |
+| onset de hat | chispas finas, por ataque real y no por nivel de agudos (con nivel, un tema de brillo sostenido chispea todo el tiempo) |
+| picos del espectro | chorros del anillo (modo espectral) |
+| centroide | altura del anillo |
+| tensión | más vorticidad y menos disolución: la tinta se queda y se enrosca |
+| drop | empuje radial desde el centro |
+| bajón | menos inyección y más disolución: el lienzo se vacía y respira |
+
+**El estallido del drop es casi todo empuje y poca tinta.** Doce manchas
+grandes con ganancia de golpe queman el lienzo a blanco: la tinta se inyecta
+oscura a propósito y es el bloom el que da el brillo, así que agregar tinta no
+da un drop más grande, da una pantalla velada. Tirar la tinta que ya está es
+literalmente liberar lo que la subida acumuló.
 
 ### Paletas y la escala de la tinta
 
-Todos los splats piden el color a `dyeColor(energy, gain, fresh)`, sobre la constante `DYE_SCALE = 0.15`.
+Todos los splats piden el color a `dyeColor(energy, gain, fresh)`, sobre la
+constante `DYE_SCALE = 0.15`.
 
-**Ese 0.15 no es negociable a ojo.** Es la escala de `generateColor()` de Pavel y existe porque el bloom es el que produce el brillo: la tinta se inyecta oscura y de saturación pura, y el post-procesado la vuelve vívida. Subir el `gain` para "que se vea más" quema el núcleo a blanco y aplana el color.
+**Ese 0.15 no es negociable a ojo.** Es la escala de `generateColor()` de Pavel
+y existe porque el bloom es el que produce el brillo: la tinta se inyecta
+oscura y de saturación pura, y el post-procesado la vuelve vívida. Subir el
+`gain` para "que se vea más" quema el núcleo a blanco y aplana el color.
 
-Dos paletas, en `cfg.palette`:
+- **`pavel`** — hue aleatorio y saturación plena. El color se renueva por
+  temporizador, **no** uno nuevo por splat: a 60 fps eso último se ve como
+  ruido, no como color.
+- **`tinta`** — rampa azul → blanco → rojo indexada por `energy`, desaturada
+  hacia el centro. Es la referencia visual declarada arriba.
 
-- **`pavel`** — hue aleatorio y saturación plena. El color se renueva por temporizador (`updatePaletteColor`), **no** uno nuevo por splat: a 60 fps eso último se ve como ruido, no como color.
-- **`tinta`** — rampa azul → blanco → rojo indexada por `energy`, desaturada hacia el centro. Es la referencia visual declarada arriba.
+`cfg.hueDrift` sigue vivo en las dos: en `pavel` escala la velocidad de
+refresco (a 0.35 equivale al `COLOR_UPDATE_SPEED: 10` del original), en `tinta`
+desplaza el índice de la rampa.
 
-`cfg.hueDrift` sigue vivo en las dos: en `pavel` escala la velocidad de refresco (a 0.35 equivale al `COLOR_UPDATE_SPEED: 10` del original), en `tinta` desplaza el índice de la rampa.
+Sin audio, `emit()` entra en modo reposo: manchas suaves con 9 % de
+probabilidad por frame. El lienzo nunca queda quieto.
 
-### Emisores
+### Escenas
 
-Dos puntos que recorren la pantalla con sumas de senos de frecuencias inconmensurables (`0.31/0.21` y `0.23/0.29` más armónicos), lo que evita que el recorrido se vea periódico. Cada uno guarda su posición anterior; la diferencia da la dirección del empuje, así la tinta sale con la inercia del recorrido.
+Un paquete de parámetros con nombre (bloque 10). **Todas definen las mismas
+claves**: si una dejara alguna afuera, el valor de la anterior quedaría colgado
+y la misma escena se vería distinta según de dónde se viene, que es la peor
+clase de bug para algo que se opera a oscuras.
 
-Sin audio, `emit()` entra en modo reposo: manchas suaves con 9 % de probabilidad por frame. El lienzo nunca queda quieto.
+No incluyen sensibilidad, respuesta, ganancia automática ni dinámica —eso es
+calibración de la ENTRADA, se ajusta una vez por sala— ni las resoluciones,
+porque cambiarlas vacía los búferes y el lienzo parpadea en negro justo en el
+momento del cambio.
+
+**El cambio espera al 1 de la próxima frase.** En la mitad de un compás se lee
+como un error de la máquina; en el 1 se lee como parte de la música. Apretar la
+misma escena otra vez lo fuerza. Sin tempo enganchado entra al instante.
 
 ---
 
@@ -219,9 +459,11 @@ Ojo: `track.stop()` **no** dispara `ended`, así que el `teardown()` deliberado 
 
 ## 7. Parámetros
 
-`BASE` son los valores de fábrica, `cfg` es la copia viva que editan los faders. El botón "Valores base" hace `Object.assign(cfg, BASE)`.
+`BASE` son los valores de fábrica, `cfg` es la copia viva que editan los faders
+y las escenas. El botón "Valores base" hace `Object.assign(cfg, BASE)`.
 
-Los valores de fluido siguen los defaults de Pavel, que es la referencia de la que parte el proyecto.
+Los valores de fluido siguen los defaults de Pavel, que es la referencia de la
+que parte el proyecto.
 
 ```js
 simRes: 128         // resolución de la simulación
@@ -242,40 +484,118 @@ bloomThreshold: 0.6
 sunrays: true
 sunraysWeight: 1.0
 autoGain: false     // adapta sensitivity con constante de ~10 s
-smoothing: 0.72     // smoothingTimeConstant del AnalyserNode
+smoothing: 0.72     // smoothingTimeConstant, SOLO del analizador fino
+dinamica: true      // bajones, subidas y drops
+modo: 'organico'    // 'organico' | 'espectral'
+umbralEspectro: 1.2 // cuánto sobresale una banda para entrar al anillo
 ```
 
-**Recetas útiles:**
-- Más cerca de la referencia visual (tinta que se acumula en capas): `palette: 'tinta'`, `dissipation ≈ 0.4`, `curl ≈ 45`
-- Más nítido y sin costo extra en la simulación: subir solo `dyeRes` a 1536
-- Bajón de fps: apagar **sunrays** primero (su máscara se escribe a resolución de tinta completa, que es el pase más caro del post-procesado), después bloom, y recién ahí bajar `iterations` a 12
-- Glow más marcado sin tocar el color: subir `bloomIntensity` o bajar `bloomThreshold`
+Las **escenas** (teclas `5`–`8`) reemplazaron a las recetas que estaban acá:
+*Tinta* es la que se acerca a la referencia visual, *Pavel* el look original,
+*Espectro* el modo espectral con la rampa de tinta y *Humo* una versión ancha y
+tranquila. Lo que no cubren:
 
-Hay tres arrays de binding en el bloque 10 y los tres se arman solos en su loop; solo hace falta agregar el markup:
+- **Más nítido sin costo extra en la simulación**: subir `dyeRes` a 1536.
+- **Bajón de fps**: apagar **sunrays** primero (su máscara se escribe a
+  resolución de tinta completa, que es el pase más caro del post-procesado),
+  después bloom, y recién ahí bajar `iterations` a 12.
 
-- `faders` — deslizadores: id del `<input>`, id del `<span>` del valor, clave de `cfg`, formateador.
+Hay cuatro arrays de binding en el bloque 10 y los cuatro se arman solos en su
+loop; solo hace falta agregar el markup:
+
+- `faders` — deslizadores: id del `<input>`, id del `<span>` del valor, clave
+  de `cfg`, formateador.
 - `toggles` — interruptores on/off: id del `<button>`, clave booleana de `cfg`.
-- `palettes` — selector excluyente: id del `<button>`, nombre de la paleta.
+- `palettes` y `modos` — selectores excluyentes.
+- `ESCENAS` — los paquetes con nombre; los botones se enganchan en un loop.
 
-Los atajos de teclado (`ATAJOS`, bloque 10b) **disparan los mismos botones** con `.click()` en vez de repetir su lógica, así no pueden divergir. Un control nuevo que también quiera atajo solo necesita una entrada ahí y una fila en la tabla de `#keys`.
+Los atajos de teclado (`ATAJOS`, bloque 10b) **disparan los mismos botones**
+con `.click()` en vez de repetir su lógica, así no pueden divergir. Un control
+nuevo que también quiera atajo solo necesita una entrada ahí y una fila en la
+tabla de `#keys`.
 
 ---
 
-## 8. Estado y próximos pasos
+## 8. Cómo se verifica
+
+El banco de pruebas está en `tests/motor.html` y corre en el navegador:
+
+```
+node tests/servir.js
+→ http://127.0.0.1:8742/tests/motor.html
+```
+
+Dos decisiones lo hacen útil y no decorativo:
+
+- **Extrae el bloque de análisis del HTML que se envía** y lo evalúa, en vez de
+  tener una copia. Un banco con una copia del código termina probando otra
+  cosa que la que corre.
+- **Usa `OfflineAudioContext` con `suspend`/`resume`**: cada 1/60 s frena el
+  render, corre un frame de análisis igual que el bucle real y sigue. Es
+  determinista y no necesita activación del usuario, que es lo que impide
+  probar audio real bajo automatización.
+
+La batería sintética aplica la envolvente **antes** del filtro, para que el
+transitorio quede limitado en banda como en un sample real; al revés el ataque
+es un escalón de banda infinita y el flujo mide algo que no existe en la
+música. Un detalle que costó caro: la caja del banco tenía el filtro con Q 0.8
+y metía tanta energía en 20–150 Hz como un bombo, así que los detectores se
+estaban calibrando contra un instrumento que no existe.
+
+Qué cubre hoy: tempo y fase a 90 / 128 / 174 BPM y en 15× de rango de
+ganancia, cambio de tempo, la compuerta de confianza contra material sin
+pulso, la marca del 1, el tap tempo y el arco completo de la dinámica.
+
+**Lo que el banco no puede probar** —y hay que mirar a ojo, con la pestaña en
+foco— es la pantalla completa y el wake lock, porque bajo automatización la
+pestaña está oculta y los eventos inyectados no dan activación transitoria. Y
+el `requestAnimationFrame` está congelado con la pestaña en segundo plano, así
+que cualquier prueba del bucle hay que manejarla a mano llamando a `frame()`.
+
+---
+
+## 9. Estado y próximos pasos
 
 ### Deuda técnica conocida
-- **El costo de GPU del post-procesado nunca se midió.** Los intentos con `EXT_disjoint_timer_query_webgl2` dieron números incoherentes (bloom solo ≈ sunrays solo ≈ los dos juntos) porque Chrome despriorizota la GPU de las pestañas en segundo plano, que es la situación bajo automatización. El contador del encabezado ahora muestra ms por frame y el peor de los últimos 10 s: alcanza con mirarlo con la pestaña en foco.
-- **Dos cosas quedaron sin verificar automáticamente**, ambas por la misma razón — bajo automatización la pestaña está oculta y los eventos inyectados no dan activación transitoria: que la **pantalla completa** entre de verdad (`fullscreenEnabled` es true y la API está, pero `userActivation.isActive` es false) y que el **wake lock** se conceda (`NotAllowedError: page is not visible`). Las dos funcionan con interacción real.
+
+- **El drop llega 0.6 s tarde**, por diseño: se define por lo que viene después.
+- **El tempo se pierde en un bajón largo** y puede volver mal (medido, 171 BPM
+  tras un breakdown de 18 s). Se recupera solo en un par de segundos con el
+  bombo de vuelta, pero durante la transición la grilla no es confiable.
+- **El 1 del compás es manual.** La información para detectarlo no está en la
+  señal (ver §5).
+- **Un tema lento con corcheas parejas puede leerse al doble** de tempo, por la
+  campana centrada en 130 BPM. Es un trade deliberado contra el error de medio
+  tempo, que es mucho más común y más dañino.
+- **La caja acumula onsets falsos** con entrada muy caliente o a tempo alto.
+- **El costo de GPU del post-procesado nunca se midió.** Los intentos con
+  `EXT_disjoint_timer_query_webgl2` dieron números incoherentes porque Chrome
+  despriorizota la GPU de las pestañas en segundo plano. El contador del
+  encabezado muestra ms por frame y el peor de los últimos 10 s: alcanza con
+  mirarlo con la pestaña en foco.
 - No hay ruta de export/grabación.
-- La captura de pestaña pide `video: true` porque los navegadores no dan audio sin video en `getDisplayMedia`; el track de video se corta inmediatamente después, pero el diálogo igual pide elegir una pantalla.
+- La captura de pestaña pide `video: true` porque los navegadores no dan audio
+  sin video en `getDisplayMedia`; el track de video se corta enseguida, pero el
+  diálogo igual pide elegir una pantalla.
 
 ### Próximos pasos, en orden de valor
-1. **Presets guardables** (JSON del objeto `cfg`, serializado a un archivo o a la URL como hash). Con el uso en vivo pasó a ser el más valioso de la lista: hay 18 parámetros y hoy la única forma de dejar el visual como te gusta es acordarte de los valores. Un preset por fecha o por estilo de música resuelve eso.
-2. **Grabación** vía `canvas.captureStream()` + `MediaRecorder`, mezclando la pista de audio del stream para que el video salga sincronizado.
-3. **Seguimiento de tempo real.** Lo que hay es detección de onset, sin fase ni grilla de beats (ver §5). Para efectos sincronizados al compás — y no solo al golpe — haría falta un histograma de intervalos entre onsets.
-4. Modularizar en archivos separados recién cuando 1–3 estén hechos.
+
+1. **Presets guardables** (JSON de `cfg`, a archivo o al hash de la URL). Las
+   escenas cubren el uso en vivo, pero no dejan guardar un look propio.
+2. **Grabación** vía `canvas.captureStream()` + `MediaRecorder`, mezclando la
+   pista de audio del stream para que el video salga sincronizado.
+3. **Modularizar en archivos separados.** El HTML pasó de 1900 a 2900 líneas
+   con el motor musical y el bloque 7 solo ya tiene casi mil. Recién ahora
+   empieza a pesar más la navegación que la comodidad de un archivo único.
 
 ### Hecho
-- ~~Paletas fijas en vez de hue rotando~~ — hay selector Pavel / Tinta, ver §6.
-- ~~`initFramebuffers()` no libera los recursos GL anteriores~~ — `freeFramebuffers()` libera los 18 objetos del juego anterior.
-- ~~Modo pantalla completa sin panel para presentar~~ — tecla `F`, más la capa de uso en vivo de §6b.
+
+- ~~Paletas fijas en vez de hue rotando~~ — selector Pavel / Tinta.
+- ~~`initFramebuffers()` no libera los recursos GL anteriores~~ — los libera.
+- ~~Modo pantalla completa sin panel para presentar~~ — tecla `F` y la capa de
+  uso en vivo de §6b.
+- ~~Seguimiento de tempo real~~ — grilla completa con BPM, fase, compases y
+  frases, más tap tempo (§5).
+- ~~Que se vea la melodía~~ — modo espectral (§6).
+- ~~Builds y drops~~ — máquina de estados de la dinámica (§5).
+- ~~Escenas~~ — cuatro paquetes que entran en el 1 de la frase (§6).
