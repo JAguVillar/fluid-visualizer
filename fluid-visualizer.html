@@ -253,11 +253,13 @@ if (!gl.getExtension('EXT_color_buffer_float')) {
 gl.getExtension('OES_texture_float_linear');
 
 /* ========== 2. PARÁMETROS ========== */
+// Los valores de fluido siguen los defaults de WebGL-Fluid-Simulation de
+// Pavel Dobryakov, que es la referencia visual de la que parte el proyecto.
 const BASE = {
-  simRes: 192, dyeRes: 1024,
-  dissipation: 1.0, viscosity: 0.3,
+  simRes: 128, dyeRes: 1024,
+  dissipation: 1.0, viscosity: 0.2,
   pressure: 0.8, iterations: 20,
-  curl: 26, splatSize: 0.28,
+  curl: 30, splatSize: 0.28,
   sensitivity: 1.4, force: 1.0, hueDrift: 0.35
 };
 const cfg = Object.assign({}, BASE);
@@ -521,6 +523,19 @@ function resize(){
 }
 
 /* ========== 6. PASOS DE LA SIMULACIÓN ========== */
+// El shader de splat compara contra UV con `p.x *= aspect`, así que en
+// pantallas anchas la mancha cubre proporcionalmente menos ancho. Pavel lo
+// compensa agrandando el radio; sin esto las manchas salen ~3.9× más finas.
+function correctRadius(r){
+  const ar = canvas.width / canvas.height;
+  return ar > 1 ? r * ar : r;
+}
+
+// `cfg.splatSize` es el SPLAT_RADIUS de Pavel y comparte su escala (/100).
+function splatRadius(mult = 1){
+  return correctRadius(cfg.splatSize / 100) * mult;
+}
+
 function splat(x, y, dx, dy, color, radius){
   P.splat.use();
   gl.uniform1i(P.splat.u.uTarget, velocity.read.attach(0));
@@ -768,7 +783,7 @@ function driftEmitters(t){
 }
 
 function emit(hasAudio, dt, t, beat){
-  const radius = cfg.splatSize * 0.0012;
+  const radius = splatRadius();
   driftEmitters(t);
 
   if (!hasAudio){
@@ -839,7 +854,7 @@ function pointerEmit(){
   const dx = (ptr.x - ptr.px) * 6000, dy = (ptr.y - ptr.py) * 6000;
   if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
   const c = hsv(hueBase + 0.33, 0.8, 0.55);
-  splat(ptr.x, ptr.y, dx, dy, c, cfg.splatSize * 0.0012);
+  splat(ptr.x, ptr.y, dx, dy, c, splatRadius());
   ptr.px = ptr.x; ptr.py = ptr.y;
 }
 
@@ -919,7 +934,7 @@ for (let i = 0; i < 9; i++){
     0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5,
     Math.cos(a) * 3000, Math.sin(a) * 3000,
     hsv(0.55 + Math.random() * 0.14, 0.85, 0.55),
-    BASE.splatSize * 0.0016
+    splatRadius(1.33)
   );
 }
 
@@ -940,7 +955,9 @@ function frame(now){
   pointerEmit();
 
   // agudos abren los filamentos; el nivel general decide cuánto dura la tinta
-  const curlAmt = cfg.curl * (0.42 + (hasAudio ? band.treble : 0.12) * 2.1);
+  // Rebaseado para que en reposo (treble = 0.12) dé exactamente cfg.curl, el
+  // valor fijo que usa Pavel. Con agudos al máximo llega a algo más del doble.
+  const curlAmt = cfg.curl * (0.85 + (hasAudio ? band.treble : 0.12) * 1.25);
   const dissAmt = cfg.dissipation * (hasAudio ? (1.35 - band.rms * 0.85) : 1.0);
 
   step(dt, curlAmt, dissAmt);
