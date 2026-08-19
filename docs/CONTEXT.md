@@ -25,7 +25,8 @@ Referencia visual buscada: fotografía macro de tinta en agua, azul/rojo sobre n
 | Archivo de audio como fuente principal | Micrófono y captura de pestaña dependen de permisos que un iframe puede denegar. `<audio>` + `createMediaElementSource` funciona siempre. |
 | Un solo archivo HTML | Prototipo para tunear parámetros, no producto. Modularizar recién cuando se agreguen presets/rutas de export. |
 | Velocidad en `RG16F`, tinta en `RGBA16F`, presión/divergencia/curl en `R16F` | Mínimo ancho de banda de memoria. La velocidad es 2D, la presión es escalar. |
-| Simulación a baja resolución (192), tinta a alta (1024) | Es lo que produce filamentos finos sin costo cuadrático en la parte cara (las 20 iteraciones de presión). **Este desacople es el truco central de performance.** |
+| Simulación a baja resolución (128), tinta a alta (1024) | Es lo que produce filamentos finos sin costo cuadrático en la parte cara (las 20 iteraciones de presión). **Este desacople es el truco central de performance.** |
+| Una sola ventana para proyectar, con atajos de teclado | Se evaluó un esquema de dos ventanas sincronizadas por `BroadcastChannel` (panel en la laptop, lienzo en el proyector). Se descartó: ergonómicamente es mejor, pero agrega superficie de falla justo cuando no se puede debuggear. En vivo, menos piezas móviles es una ventaja. |
 
 ---
 
@@ -36,15 +37,16 @@ El HTML está dividido en bloques comentados y numerados. Buscá el comentario p
 ```
 /* ========== 1. CONTEXTO WEBGL2 ========== */   detección de capacidades + pantalla de error
 /* ========== 2. PARÁMETROS ========== */        BASE (valores de fábrica) y cfg (valores vivos)
-/* ========== 3. SHADERS ========== */           VERT + 9 fragment shaders como strings
-/* ========== 4. UTILIDADES GL ========== */     compile, Program, blit, createFBO, createDouble
+/* ========== 3. SHADERS ========== */           VERT + 15 fragment shaders como strings
+/* ========== 4. UTILIDADES GL ========== */     initGL, compile, Program, blit, createFBO, createDouble
 /* ========== 5. BÚFERES DE SIMULACIÓN ========== */  initFramebuffers, dims, resize
 /* ========== 6. PASOS DE LA SIMULACIÓN ========== */ splat, step, render, clearAll
-/* ========== 7. AUDIO ========== */             fuentes, AnalyserNode, bandas, detección de golpe
+/* ========== 7. AUDIO ========== */             fuentes, dispositivos, bandas, golpe, auto-ganancia
 /* ========== 8. COLOR Y EMISORES ========== */  paletas, dyeColor, emitters, emit  ← el mapeo artístico vive acá
 /* ========== 9. PUNTERO ========== */           interacción con mouse/touch
-/* ========== 10. PANEL ========== */            faders, medidores, plegado
-/* ========== 11. BUCLE ========== */            requestAnimationFrame
+/* ========== 10. PANEL ========== */            faders, toggles, medidores, plegado
+/* ========== 10b. PRESENTACIÓN ========== */     fullscreen, atajos, avisos, cursor, wake lock
+/* ========== 11. BUCLE ========== */            rAF + pérdida/restauración de contexto
 ```
 
 ---
@@ -96,7 +98,6 @@ Portado del `render()` de Pavel. Corre después de `step()`:
 - El uniform `texelSize` del programa de advección debe ser **siempre el de velocity**, incluso cuando se advecta la tinta. La velocidad está expresada en unidades de grilla de simulación por segundo. Usar el texel de dye ahí produce un desplazamiento con la escala equivocada.
 - `dt` está clampeado a `0.0166` en el bucle. Con un frame largo (cambio de pestaña, hiccup del GC) la advección salta más de una celda y la simulación explota. Es un clamp de estabilidad, no un limitador de fps.
 - `splat()` escribe en **velocity y dye en dos pasadas**, reutilizando el mismo programa y cambiando el uniform `color`. En la pasada de velocidad, `color.xy` transporta `(dx, dy)`.
-- El `radius` del splat se compara contra coordenadas UV con `p.x *= aspect`. Por eso los valores útiles son del orden de `1e-3`; la conversión es `cfg.splatSize * 0.0012`.
 - `initFramebuffers()` **descarta el contenido**. Se llama en resize y al mover los faders de resolución. Cambiar la resolución limpia la pantalla — es esperado.
 - `initFramebuffers()` arranca llamando a `freeFramebuffers()`, que libera los 18 objetos GL del juego anterior. Si agregás una textura nueva, **sumala también a esa lista** o vuelve la fuga.
 - `applySunrays()` usa `dye.write` como scratch y lo pisa entero. Es seguro porque el `advect` de tinta del frame siguiente escribe ahí de todas formas, pero por eso tiene que correr **después** de `step()` y sin ningún `dye.swap()` en el medio.
@@ -107,8 +108,12 @@ Portado del `render()` de Pavel. Corre después de `step()`:
 ## 5. El pipeline de audio
 
 ```
-fuente → AnalyserNode (fftSize 2048, smoothing 0.72) → getByteFrequencyData → bandas
+fuente → AnalyserNode (fftSize 2048, smoothing = cfg.smoothing) → getByteFrequencyData → bandas
 ```
+
+La fuente puede ser un archivo, la captura de pestaña, o cualquier entrada del sistema elegida en el `<select>` del panel — micrófono, interfaz USB desde un mixer, o un dispositivo virtual tipo VB-Cable. `enumerateDevices()` devuelve las entradas **sin etiqueta** mientras no se haya concedido el permiso, así que `useMic()` repuebla la lista después de conectar.
+
+`cfg.smoothing` sale del fader "Respuesta" (antes fijo en 0.72). Más alto es más estable pero agrega retraso perceptible entre el golpe y la reacción; en vivo suele convenir bajarlo.
 
 Con `sampleRate` de 48 kHz y 1024 bins, cada bin cubre ~23.4 Hz. La función `avg(lo, hi)` convierte hertz a índice de bin, así que las bandas siguen siendo correctas si el contexto abre a 44.1 kHz.
 
@@ -172,6 +177,46 @@ Sin audio, `emit()` entra en modo reposo: manchas suaves con 9 % de probabilidad
 
 ---
 
+## 6b. La capa de uso en vivo
+
+El objetivo dejó de ser un prototipo de escritorio: esto corre proyectado durante un set de DJ de varias horas. Eso agrega requisitos que no son visuales sino de **supervivencia**, y cuatro cosas del bloque 10b y del bucle existen solo por eso.
+
+### Pérdida de contexto WebGL
+
+El driver puede resetear el contexto en cualquier momento, y es más probable con la máquina caliente y un proyector conectado. Sin manejarlo, la pantalla queda en negro **de forma permanente** hasta recargar.
+
+Tres cosas que hay que saber si se toca esto:
+
+- **`e.preventDefault()` en `webglcontextlost` es obligatorio.** Sin él, `webglcontextrestored` no se dispara nunca.
+- **Las extensiones NO sobreviven a la pérdida de contexto.** `initGL()` vuelve a pedir `EXT_color_buffer_float`. Si se saca esa línea, todo parece reconstruirse bien pero los catorce framebuffers quedan en `FRAMEBUFFER_INCOMPLETE_ATTACHMENT` y cada dibujo tira `INVALID_FRAMEBUFFER_OPERATION`. Es un fallo silencioso y difícil de diagnosticar.
+- Todo objeto GL creado a nivel de módulo sería irrecuperable. Por eso shaders, programas, VBO/IBO y la textura de dithering los crea `initGL()`, que se puede volver a llamar.
+
+Se prueba de forma determinista, sin esperar a que pase de verdad:
+
+```js
+const x = gl.getExtension('WEBGL_lose_context');
+x.loseContext();      // debe frenar el bucle y mostrar el aviso
+x.restoreContext();   // debe volver a dibujar, sin recargar y con getError() en 0
+```
+
+### Wake Lock
+
+El lock se libera solo cuando la pestaña se oculta y **no vuelve por su cuenta**. Se re-pide en `visibilitychange` y además hay un vigilante cada 30 s, porque también se puede soltar por causas que no disparan ese evento.
+
+`request('screen')` falla con `NotAllowedError` si el documento no está visible. Es lo que especifica el estándar, no un bug.
+
+### Reconexión de la fuente
+
+Si la interfaz se desenchufa, el stream muere sin avisar y el visualizador se queda en modo reposo, callado — en vivo eso parece que se colgó. Se escucha `ended` en las pistas y se reintenta con el mismo `deviceId`, con backoff exponencial de 500 ms a 8 s y tope de 8 intentos.
+
+Ojo: `track.stop()` **no** dispara `ended`, así que el `teardown()` deliberado no genera reintentos espurios. El handler igual chequea `currentSource`.
+
+### Saturación visible
+
+`readAudio()` guarda el valor **sin clampear** además del clampeado. Es la única forma de distinguir "justo" de "diez veces pasado": con solo el clampeado el medidor se clava en 100 y la pérdida de dinámica es invisible.
+
+---
+
 ## 7. Parámetros
 
 `BASE` son los valores de fábrica, `cfg` es la copia viva que editan los faders. El botón "Valores base" hace `Object.assign(cfg, BASE)`.
@@ -196,6 +241,8 @@ bloomIntensity: 0.8
 bloomThreshold: 0.6
 sunrays: true
 sunraysWeight: 1.0
+autoGain: false     // adapta sensitivity con constante de ~10 s
+smoothing: 0.72     // smoothingTimeConstant del AnalyserNode
 ```
 
 **Recetas útiles:**
@@ -210,21 +257,25 @@ Hay tres arrays de binding en el bloque 10 y los tres se arman solos en su loop;
 - `toggles` — interruptores on/off: id del `<button>`, clave booleana de `cfg`.
 - `palettes` — selector excluyente: id del `<button>`, nombre de la paleta.
 
+Los atajos de teclado (`ATAJOS`, bloque 10b) **disparan los mismos botones** con `.click()` en vez de repetir su lógica, así no pueden divergir. Un control nuevo que también quiera atajo solo necesita una entrada ahí y una fila en la tabla de `#keys`.
+
 ---
 
 ## 8. Estado y próximos pasos
 
 ### Deuda técnica conocida
-- **El costo de GPU del post-procesado nunca se midió.** Los intentos con `EXT_disjoint_timer_query_webgl2` dieron números incoherentes (bloom solo ≈ sunrays solo ≈ los dos juntos) porque Chrome despriorizota la GPU de las pestañas en segundo plano, que es la situación bajo automatización. Hay que mirar el contador de fps con la pestaña en foco antes de dar el tema por cerrado.
+- **El costo de GPU del post-procesado nunca se midió.** Los intentos con `EXT_disjoint_timer_query_webgl2` dieron números incoherentes (bloom solo ≈ sunrays solo ≈ los dos juntos) porque Chrome despriorizota la GPU de las pestañas en segundo plano, que es la situación bajo automatización. El contador del encabezado ahora muestra ms por frame y el peor de los últimos 10 s: alcanza con mirarlo con la pestaña en foco.
+- **Dos cosas quedaron sin verificar automáticamente**, ambas por la misma razón — bajo automatización la pestaña está oculta y los eventos inyectados no dan activación transitoria: que la **pantalla completa** entre de verdad (`fullscreenEnabled` es true y la API está, pero `userActivation.isActive` es false) y que el **wake lock** se conceda (`NotAllowedError: page is not visible`). Las dos funcionan con interacción real.
 - No hay ruta de export/grabación.
 - La captura de pestaña pide `video: true` porque los navegadores no dan audio sin video en `getDisplayMedia`; el track de video se corta inmediatamente después, pero el diálogo igual pide elegir una pantalla.
 
 ### Próximos pasos, en orden de valor
-1. **Presets guardables** (JSON del objeto `cfg`, serializado a un archivo o a la URL como hash). Ahora hay bastantes más parámetros que antes, así que vale más que cuando se escribió esta lista.
+1. **Presets guardables** (JSON del objeto `cfg`, serializado a un archivo o a la URL como hash). Con el uso en vivo pasó a ser el más valioso de la lista: hay 18 parámetros y hoy la única forma de dejar el visual como te gusta es acordarte de los valores. Un preset por fecha o por estilo de música resuelve eso.
 2. **Grabación** vía `canvas.captureStream()` + `MediaRecorder`, mezclando la pista de audio del stream para que el video salga sincronizado.
-3. **Modo pantalla completa sin panel** para presentar.
+3. **Seguimiento de tempo real.** Lo que hay es detección de onset, sin fase ni grilla de beats (ver §5). Para efectos sincronizados al compás — y no solo al golpe — haría falta un histograma de intervalos entre onsets.
 4. Modularizar en archivos separados recién cuando 1–3 estén hechos.
 
 ### Hecho
 - ~~Paletas fijas en vez de hue rotando~~ — hay selector Pavel / Tinta, ver §6.
 - ~~`initFramebuffers()` no libera los recursos GL anteriores~~ — `freeFramebuffers()` libera los 18 objetos del juego anterior.
+- ~~Modo pantalla completa sin panel para presentar~~ — tecla `F`, más la capa de uso en vivo de §6b.

@@ -38,19 +38,85 @@ Se eligen desde el panel, arriba a la izquierda:
 
 ## Controles
 
-- **Arrastrar sobre el lienzo** — inyecta tinta y empuje con el puntero.
-- **`H`** — oculta y muestra el panel.
-- **Clic en el encabezado "Fluid"** — pliega el panel dejando la barra visible.
-- **Limpiar** — vacía tinta y velocidad.
-- **Valores base** — restaura todos los faders de fábrica.
+| Tecla | Acción |
+|---|---|
+| `F` | Pantalla completa |
+| `H` | Mostrar u ocultar el panel |
+| `1` · `2` | Paleta Pavel · Tinta |
+| `B` | Bloom |
+| `S` | Sunrays |
+| `↑` `↓` | Sensibilidad |
+| `C` | Limpiar el lienzo |
+| `R` | Volver a los valores base |
+| `?` | La lista de atajos, en pantalla |
+
+Cada atajo muestra una confirmación breve en pantalla, para poder operar con
+el panel oculto. Además: **arrastrar sobre el lienzo** inyecta tinta y empuje,
+y **clic en el encabezado "Fluid"** pliega el panel dejando la barra visible.
+
+## Tocar en vivo
+
+Para proyectar durante un set, con la laptop y el proyector como pantalla
+extendida.
+
+### Antes de empezar
+
+1. **Elegí la entrada de audio** en el desplegable, debajo de los tres botones
+   de fuente. Las opciones aparecen sin nombre hasta que concedas el permiso
+   del micrófono: apretá *Micrófono* una vez y la lista se completa sola. Si
+   enchufás una interfaz con la página ya abierta, aparece sin recargar.
+
+   La mejor señal es el **booth out o record out del mixer a una interfaz USB**.
+   Un micrófono apuntando a la sala también sirve, pero trae reverb, ruido de
+   la gente y la compresión del PA, así que la detección de golpe pierde
+   precisión.
+
+2. **Ajustá el nivel** mirando los medidores. Si alguna banda se pone **roja**,
+   la señal entra saturada: todo se pega al máximo, el visual pierde dinámica y
+   deja de responder a los matices. Bajá la *Sensibilidad* hasta que los picos
+   queden justo por debajo. El número muestra el valor real, así que un 340 te
+   dice cuánto te pasaste.
+
+   Si no vas a poder estar encima, prendé la **Ganancia automática**: adapta la
+   sensibilidad sola, con una constante de tiempo de 10 segundos para no
+   bombear al ritmo de la música.
+
+3. **Arrastrá la ventana al proyector** y recién ahí apretá `F`. La pantalla
+   completa va al display donde está la ventana. El panel se oculta solo y el
+   cursor desaparece a los dos segundos.
+
+### Durante el set
+
+Mirá el contador del encabezado: muestra `fps`, milisegundos por frame y el
+**peor frame de los últimos 10 segundos**. Ese último número es el que avisa
+del recalentamiento antes de que se note a simple vista. Si empieza a subir,
+apagá *Sunrays* primero — su máscara se calcula a resolución de tinta completa
+y es el pase más caro del post-procesado. Después *Bloom*.
+
+Si se corta la entrada de audio, el visualizador lo detecta y reintenta solo
+hasta ocho veces, avisando en el panel. Si se pierde el contexto de video,
+se recupera solo sin recargar.
+
+### Checklist previa a una fecha
+
+- [ ] Probar **con el hardware real**: la interfaz, el proyector y la laptop que
+      vas a llevar.
+- [ ] Dejarlo corriendo **20 minutos como mínimo** con música y mirar los fps al
+      final. La mayoría de los problemas aparecen con las horas y el calor, no
+      en el primer minuto.
+- [ ] Confirmar que la pantalla no se apaga sola. El visualizador pide un wake
+      lock, pero verificalo igual.
+- [ ] Verificar que la fuente de audio quedó bien elegida **después** de
+      enchufar todo, no antes.
 
 ## Ajustes
 
 El panel muestra el nivel de graves, medios, agudos y nivel general, más un LED
 que se enciende con cada golpe detectado. Debajo hay cuatro grupos de controles:
 
-- **Reacción al audio** — sensibilidad, fuerza del golpe, tamaño de la mancha y
-  filamentos.
+- **Reacción al audio** — sensibilidad, ganancia automática, respuesta (cuánto
+  suaviza el análisis: más bajo reacciona más rápido pero tiembla más), fuerza
+  del golpe, tamaño de la mancha y filamentos.
 - **Color** — el selector de paleta y la velocidad a la que se mueve el color.
 - **Fluido** — disolución, viscosidad y las dos resoluciones.
 - **Post-procesado** — bloom y sunrays, con intensidad, umbral y fuerza.
