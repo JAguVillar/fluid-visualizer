@@ -149,6 +149,35 @@
   }
   .beat .led.hit{background:var(--hot);box-shadow:0 0 11px var(--hot)}
 
+  /* Lectura de tempo. Apagada mientras no haya enganche: el estado vacío es
+     información, no un hueco — dice que el visual no está en la grilla. */
+  .tempo{
+    margin-top:11px;
+    display:grid;grid-template-columns:auto auto 1fr;
+    align-items:baseline;column-gap:7px;
+    opacity:.38;transition:opacity .3s;
+  }
+  .tempo.on{opacity:1}
+  .tempo .bpm{
+    font-size:17px;font-weight:600;line-height:1;
+    font-variant-numeric:tabular-nums;letter-spacing:.01em;
+  }
+  .tempo .u{font-size:8.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--ink-faint)}
+  .tempo .grid{justify-self:end;display:flex;align-items:center;gap:6px;align-self:center}
+  .tempo .grid i{
+    width:5px;height:5px;border-radius:50%;
+    background:rgba(255,255,255,.1);transition:background .07s,box-shadow .07s;
+  }
+  /* El 1 se distingue por tamaño y no solo por color: sobre el proyector, a
+     tres metros, el color de un punto de 5 px no se lee. */
+  .tempo .grid i.uno{width:8px;height:8px}
+  .tempo .grid i.on{background:var(--live);box-shadow:0 0 9px var(--live)}
+  .tempo .grid i.uno.on{background:var(--ink);box-shadow:0 0 12px var(--ink)}
+  .tempo .frase{
+    grid-column:1/-1;margin-top:5px;
+    font-size:9px;letter-spacing:.06em;color:var(--ink-faint);
+  }
+
   /* ---- faders ---- */
   .fader{margin-bottom:12px}
   .fader:last-child{margin-bottom:0}
@@ -267,6 +296,11 @@
       </div>
       <canvas id="spec" width="528" height="96" title="24 bandas logarítmicas · la marca vertical es el centroide"></canvas>
       <div class="beat"><span class="led" id="led"></span><span>Golpe detectado</span></div>
+      <div class="tempo" id="tempo" title="Tempo estimado · T marca el pulso, espacio marca el 1">
+        <span class="bpm" id="bpm">—</span><span class="u">BPM</span>
+        <span class="grid" id="grid"><i class="uno"></i><i></i><i></i><i></i></span>
+        <span class="frase" id="frase">Sin tempo enganchado</span>
+      </div>
     </div>
 
     <div class="group">
@@ -324,6 +358,9 @@
     <tr><td>B</td><td>Bloom</td></tr>
     <tr><td>S</td><td>Sunrays</td></tr>
     <tr><td>↑ ↓</td><td>Sensibilidad</td></tr>
+    <tr><td>T</td><td>Tap tempo (marcá el pulso)</td></tr>
+    <tr><td>Espacio</td><td>Marcar el 1 del compás</td></tr>
+    <tr><td>A</td><td>Volver al tempo automático</td></tr>
     <tr><td>C</td><td>Limpiar el lienzo</td></tr>
     <tr><td>R</td><td>Volver a los valores base</td></tr>
     <tr><td>?</td><td>Esta lista</td></tr>
@@ -1454,6 +1491,301 @@ function detectBeat(now){
   return hit;
 }
 
+
+/* --- grilla de tempo ---
+   Los onsets dicen CUÁNDO pegó algo, pero no dónde está el pulso ni en qué
+   parte del compás va la música. Sin eso no se puede anticipar nada: todo
+   efecto llega tarde, después del golpe. La grilla es lo que permite que el
+   visual esté en el 1 en vez de reaccionar al 1.
+
+   Cadena: envolvente de onsets a 100 Hz → autocorrelación → fase por tren
+   de pulsos → reloj enganchado → compases y frases. */
+
+const ODF_HZ = 100, ODF_MS = 1000 / ODF_HZ, ODF_LEN = 800;   // 8 s de historia
+const odf = new Float32Array(ODF_LEN);
+let odfIdx = 0, odfProx = 0;
+
+/* Qué se mete en la envolvente. NO sirve el flujo total: al sumar bin por
+   bin, un hi-hat mueve cientos de bins y un bombo unas pocas decenas, así
+   que el pulso queda enterrado bajo las corcheas. Medido con batería
+   sintética a 128 BPM, el flujo total da un pico igual de alto en cada
+   corchea y la autocorrelación se engancha a 85 BPM (tres corcheas).
+   Con las tres bandas ya normalizadas por su ancho, el bombo pesa igual que
+   los hats, y el 1.5 lo pone por delante porque es el que lleva el pulso. */
+const energiaODF = () => flujo.grave * 1.5 + flujo.medio + flujo.agudo * 0.6;
+
+/* La envolvente va a paso fijo y el rAF no: se rellena por retención de
+   orden cero, 1 o 2 casillas por frame a 60 fps. El paso fijo es lo que hace
+   que un lag de la autocorrelación signifique siempre 10 ms, sin importar si
+   el navegador entregó 58 o 61 frames ese segundo. */
+function alimentarODF(now, valor){
+  // Un frame perdido de verdad (cambio de pestaña, hiccup) no se rellena:
+  // meter medio segundo del mismo valor inventaría una periodicidad que no
+  // hubo. Se reengancha y se sigue.
+  if (odfProx === 0 || now - odfProx > 500) odfProx = now;
+  let guarda = 0;
+  while (odfProx <= now && guarda++ < 64){
+    odf[odfIdx] = valor;
+    odfIdx = (odfIdx + 1) % ODF_LEN;
+    odfProx += ODF_MS;
+  }
+}
+
+// 85–175 BPM cubre de un hip hop lento a un drum and bass contado en negras.
+const BPM_MIN = 85, BPM_MAX = 175;
+const LAG_MIN = 60 * ODF_HZ / BPM_MAX;   // 34.3 casillas = 343 ms
+const LAG_MAX = 60 * ODF_HZ / BPM_MIN;   // 70.6 casillas = 706 ms
+
+/* Preferencia por tempo. La autocorrelación sola no puede desempatar el
+   pulso de su mitad: con caja en 2 y 4, la señal REPITE cada dos pulsos, así
+   que el pico de medio tempo es legítimamente más alto. Medido a 174 BPM:
+   1.158 en el pulso contra 1.281 en la mitad, un 10 % a favor del error.
+   La campana en octavas alrededor de 130 BPM lo da vuelta (0.91 contra 0.80)
+   sin tocar los tempos del medio del rango, donde no hay competencia.
+   El precio: un tema realmente lento con corcheas parejas puede leerse al
+   doble. Para eso está el tap. */
+const BPM_CENTRO = 130, PRIOR_OCT = 0.6;
+function prior(bpm){
+  const o = Math.log2(bpm / BPM_CENTRO) / PRIOR_OCT;
+  return Math.exp(-0.5 * o * o);
+}
+
+const odfLin = new Float32Array(ODF_LEN);
+
+const reloj = {
+  bpm: 0, periodo: 0,      // periodo del pulso, en ms
+  prox: 0,                 // instante del próximo pulso
+  indice: 0,               // pulsos contados desde que enganchó
+  uno: 0,                  // qué índice cuenta como "1" del compás
+  conf: 0,
+  activo: false,
+  manual: false,           // con tap tempo, la estimación no lo pisa
+  pulso: 0, compas: 0      // posición en el compás y en la frase (0–3)
+};
+
+let tempoClock = 0, ultimoConf = 0;
+
+/* Autocorrelación de la envolvente: mide cuánto se parece la señal a sí
+   misma desplazada. Si hay pulso, hay pico en el periodo y en sus múltiplos.
+
+   El lag se evalúa FRACCIONARIO, interpolando la envolvente. Con casillas de
+   10 ms, un pulso de 468.75 ms (128 BPM) no cae en ninguna casilla entera y
+   el pico se reparte entre dos: medido, el barrido entero se equivoca por
+   1.1 BPM y a 174 BPM directamente elige el múltiplo equivocado. */
+let acfEnergia = 1;
+
+function acfF(l){
+  const li = Math.floor(l), fr = l - li, n0 = li + 1;
+  if (n0 >= ODF_LEN) return 0;
+  let s = 0;
+  for (let n = n0; n < ODF_LEN; n++){
+    const a = odfLin[n - li], b = odfLin[n - li - 1];
+    s += odfLin[n] * (a + (b - a) * fr);
+  }
+  return s / (ODF_LEN - n0) / acfEnergia;
+}
+
+/* Suma de armónicos: el periodo verdadero P también tiene pico en 2P y 3P,
+   así que puntúa por encima de un múltiplo espurio que solo coincide una vez. */
+function puntaje(l){
+  return (acfF(l) + 0.5 * acfF(2 * l) + 0.25 * acfF(3 * l)) * prior(60 * ODF_HZ / l);
+}
+
+function estimarPeriodo(){
+  for (let i = 0; i < ODF_LEN; i++) odfLin[i] = odf[(odfIdx + i) % ODF_LEN];
+
+  // Media cero antes de correlacionar. Con el pedestal de la media, la ACF
+  // queda dominada por el nivel medio y el pico del pulso casi no resalta.
+  let m = 0;
+  for (let i = 0; i < ODF_LEN; i++) m += odfLin[i];
+  m /= ODF_LEN;
+  let e0 = 0;
+  for (let i = 0; i < ODF_LEN; i++){ odfLin[i] -= m; e0 += odfLin[i] * odfLin[i]; }
+  if (e0 < 1e-6){ reloj.conf = 0; return 0; }
+  acfEnergia = e0 / ODF_LEN;
+
+  /* Barrido grueso de un paso (10 ms) y afinado alrededor del ganador. El
+     pico de la ACF es ancho —dos o tres casillas— así que un paso más fino
+     acá no encuentra otro pico, solo cuesta: medida, la estimación entera
+     tarda 1.28 ms con medio paso y 0.48 con un paso. Y corre en el bucle. */
+  let mejor = -Infinity, mejorL = 0;
+  for (let l = LAG_MIN; l <= LAG_MAX; l += 1){
+    const p = puntaje(l);
+    if (p > mejor){ mejor = p; mejorL = l; }
+  }
+  for (let l = mejorL - 0.6; l <= mejorL + 0.6; l += 0.05){
+    if (l < LAG_MIN || l > LAG_MAX) continue;
+    const p = puntaje(l);
+    if (p > mejor){ mejor = p; mejorL = l; }
+  }
+
+  /* La confianza es la ALTURA del pico, no cuánto sobresale del promedio del
+     rango. La razón pico/promedio parece la medida natural y no sirve acá:
+     con media cero y el prior multiplicando, el promedio del rango puede dar
+     negativo y la razón se va a cualquier lado —medido, −1205 en un enganche
+     perfecto y +460 en un pad sin pulso—. La altura, en cambio, ya está
+     normalizada por la energía de la envolvente: vale 1 si la señal se repite
+     idéntica cada periodo y 0 si no se parece en nada. */
+  reloj.conf = mejor;
+  return mejorL;
+}
+
+/* Fase: se prueba cada desfase dentro de un periodo y gana el que hace caer
+   más energía de onsets sobre los pulsos. Se miran los últimos 8 pulsos y no
+   toda la historia, para no arrastrar la fase vieja cuando entra un tema
+   nuevo en la mezcla. */
+function estimarFase(lag){
+  const K = Math.max(2, Math.min(8, Math.floor((ODF_LEN - 2) / lag)));
+  const tope = Math.round(lag);
+  let mejor = -Infinity, mejorPhi = 0;
+  for (let phi = 0; phi < tope; phi++){
+    let s = 0;
+    for (let k = 0; k < K; k++){
+      const n = ODF_LEN - 1 - Math.round(phi + k * lag);
+      if (n < 1 || n >= ODF_LEN - 1) continue;
+      // Ventana de tres casillas: el onset no cae siempre en la misma y sin
+      // esto la fase salta de a 10 ms entre estimaciones seguidas.
+      s += odfLin[n] + 0.5 * (odfLin[n - 1] + odfLin[n + 1]);
+    }
+    if (s > mejor){ mejor = s; mejorPhi = phi; }
+  }
+  return mejorPhi;
+}
+
+/* Enganche. La estimación no se aplica de golpe: se corrige una fracción por
+   vez. Eso es lo que hace que una medición aislada mala no descoloque el
+   reloj, y que un cambio real de tempo lo arrastre igual en pocos segundos. */
+function engancharTempo(now, lag, phi){
+  const periodo = lag * ODF_MS;
+  const tUltimo = odfProx - ODF_MS - phi * ODF_MS;   // instante del último pulso
+
+  if (!reloj.activo){
+    reloj.periodo = periodo;
+    reloj.prox = tUltimo + periodo;
+    while (reloj.prox < now) reloj.prox += periodo;
+    reloj.indice = 0; reloj.uno = 0;
+    reloj.activo = true;
+  } else {
+    reloj.periodo += (periodo - reloj.periodo) * 0.25;
+    const P = reloj.periodo;
+    // Error de fase envuelto a (−P/2, P/2]. Sin envolver, un pulso "atrasado
+    // casi un periodo" se corregiría hacia atrás en vez de hacia adelante.
+    let err = (tUltimo + P) - reloj.prox;
+    err -= P * Math.round(err / P);
+    reloj.prox += err * 0.25;
+  }
+  reloj.bpm = 60000 / reloj.periodo;
+}
+
+/* Dónde cae el 1. No se detecta solo, se marca con la tecla.
+
+   La heurística evidente —el 1 es el pulso con más energía— se probó y se
+   descarta con la medición: en un patrón con crash sobre el 1, el flujo de
+   ese pulso supera al siguiente apenas 1.24× en agudos y 1.02× en graves.
+   Es la misma compresión logarítmica que ya limita la fuerza del golpe: en
+   dominio dB, un platillo fuerte no suma en proporción a lo que suena. Con
+   un umbral que no salte con ruido hacen falta 1.35×, así que la rotación
+   no dispararía nunca; y con uno más bajo, salta en música pareja.
+
+   En un cuatro por cuatro los cuatro pulsos suenan casi igual, así que esto
+   no es un límite del método sino de la información que hay. El compás
+   igual sirve —marca ciclos de 4 y de 16 pulsos— y el 1 lo pone quien toca
+   con la barra espaciadora, que es lo que un DJ hace sin pensarlo. */
+function marcarUno(now){
+  if (!reloj.activo) return false;
+  // El 1 es el pulso más CERCANO, no el próximo: se marca pegándole al ritmo
+  // y una marca 40 ms tarde no tiene que correr el compás entero.
+  reloj.uno = (reloj.prox - now) < reloj.periodo * 0.5 ? reloj.indice + 1 : reloj.indice;
+  return true;
+}
+
+/* Tap tempo: la salida de emergencia. Si la música no da para estimar —un
+   ambient sin percusión, una intro solo de pads— el tempo lo pone el humano
+   y la estimación deja de pisarlo hasta que se vuelva a automático. */
+const taps = [];
+
+function tapTempo(now){
+  if (taps.length && now - taps[taps.length - 1] > 2500) taps.length = 0;
+  taps.push(now);
+  if (taps.length > 5) taps.shift();
+  if (taps.length < 2) return 0;
+
+  const ivs = [];
+  for (let i = 1; i < taps.length; i++) ivs.push(taps[i] - taps[i - 1]);
+  ivs.sort((a, b) => a - b);
+  const periodo = ivs[ivs.length >> 1];          // mediana: un tap flojo no arrastra
+  if (periodo < 300 || periodo > 1200) return 0; // 50–200 BPM
+
+  reloj.periodo = periodo;
+  reloj.bpm = 60000 / periodo;
+  reloj.prox = now + periodo;
+  reloj.indice = 0; reloj.uno = 0;               // el primer tap de la serie es el 1
+  reloj.conf = 9; reloj.activo = true; reloj.manual = true;
+  return reloj.bpm;
+}
+
+function tempoAutomatico(){
+  reloj.manual = false;
+  taps.length = 0;
+}
+
+/* Compuerta de confianza. Engancharse a ruido es peor que no engancharse: el
+   reloj queda corriendo a un tempo inventado y el visual insiste con él. Por
+   debajo del umbral se deja correr en rueda libre —una mezcla larga no borra
+   el tempo— y recién a los 6 s sin confianza se declara sin tempo.
+
+   0.75 sale de medir los dos lados: con batería sintética la confianza queda
+   entre 0.91 y 1.35 según el tema, y con material sin pulso —un pad de ruido
+   con swells, y los mismos golpes colocados al azar— el pico de toda una
+   corrida llega a 0.61 y 0.42. El umbral parte esa distancia.
+
+   Para ENGANCHAR de cero hacen falta dos estimaciones seguidas por encima:
+   los falsos de la señal sin pulso son picos aislados de una medición, no una
+   condición sostenida. Ya enganchado alcanza con una, para no perder un
+   cambio de tema. */
+const CONF_MIN = 0.75, LIBRE_MAX = 6000;
+let confSeguidas = 0;
+
+function seguirTempo(now, dt, hasAudio){
+  if (hasAudio){
+    alimentarODF(now, energiaODF());
+    tempoClock += dt;
+    if (tempoClock >= 0.25){
+      tempoClock = 0;
+      const lag = reloj.manual ? 0 : estimarPeriodo();
+      const confiable = lag && reloj.conf >= CONF_MIN;
+      confSeguidas = confiable ? confSeguidas + 1 : 0;
+      if (confiable && (reloj.activo || confSeguidas >= 2)){
+        engancharTempo(now, lag, estimarFase(lag));
+        ultimoConf = now;
+      } else if (!reloj.manual && reloj.activo && now - ultimoConf > LIBRE_MAX){
+        reloj.activo = false;
+        reloj.bpm = 0;
+      }
+    }
+  } else {
+    // Sin fuente no hay nada que estimar, pero un tempo puesto a mano NO se
+    // borra: si la interfaz se desenchufa en la mitad del set, el reloj
+    // marcado con el tap es lo único que queda para que el visual siga en
+    // tiempo mientras se reconecta.
+    odfProx = 0;
+    if (!reloj.manual && reloj.activo){ reloj.activo = false; reloj.bpm = 0; reloj.conf = 0; }
+  }
+
+  if (!reloj.activo) return false;
+
+  let pulso = false, guarda = 0;
+  while (now >= reloj.prox && guarda++ < 8){
+    reloj.prox += reloj.periodo;
+    reloj.indice++;
+    pulso = true;
+  }
+  const d = reloj.indice - reloj.uno;
+  reloj.pulso  = ((d % 4) + 4) % 4;
+  reloj.compas = ((Math.floor(d / 4) % 4) + 4) % 4;
+  return pulso;
+}
+
 /* ========== 8. COLOR Y EMISORES ========== */
 function hsv(h, s, v){
   h = ((h % 1) + 1) % 1;
@@ -1761,6 +2093,9 @@ const ATAJOS = {
   s: () => { pulsar('bSun');   toast('Sunrays', cfg.sunrays ? 'ON' : 'OFF'); },
   1: () => { pulsar('bPalPavel'); toast('Paleta', 'PAVEL'); },
   2: () => { pulsar('bPalTinta'); toast('Paleta', 'TINTA'); },
+  t: () => { const b = tapTempo(performance.now()); toast('Tap', b ? b.toFixed(0) + ' BPM' : '…'); },
+  a: () => { tempoAutomatico(); toast('Tempo automático'); },
+  ' ': () => toast(marcarUno(performance.now()) ? 'Marcado el 1' : 'Sin tempo enganchado'),
   arrowup:   () => nudgeSens( 0.1),
   arrowdown: () => nudgeSens(-0.1),
   '?': () => el('keys').classList.toggle('show')
@@ -1818,6 +2153,19 @@ function pintarEspectro(hasAudio){
   specCtx.fillRect(cx - 1, 0, 2, h);
 }
 
+const gridEls = Array.prototype.slice.call(el('grid').children);
+
+function pintarTempo(){
+  const on = reloj.activo;
+  el('tempo').classList.toggle('on', on);
+  el('bpm').textContent = on ? reloj.bpm.toFixed(1) : '—';
+  for (let i = 0; i < 4; i++) gridEls[i].classList.toggle('on', on && reloj.pulso === i);
+  el('frase').textContent = !on
+    ? 'Sin tempo enganchado'
+    : (reloj.manual ? 'Tap · ' : '')
+      + 'Compás ' + (reloj.compas + 1) + ' · pulso ' + (reloj.pulso + 1);
+}
+
 let uiClock = 0, frames = 0, fpsClock = 0;
 
 // Ventana deslizante del peor frame. El promedio esconde justo lo que
@@ -1859,6 +2207,7 @@ function paintUI(dt, hasAudio){
     num.classList.toggle('clip', peak[k] > 1);
   }
   el('led').classList.toggle('hit', beatFlash > 0.35);
+  pintarTempo();
   pintarEspectro(hasAudio);
 }
 
@@ -1890,6 +2239,7 @@ function frame(now){
   const hasAudio = readAudio();
   if (hasAudio) autoGain(dt);
   const beat = hasAudio ? detectBeat(now) : false;
+  seguirTempo(now, dt, hasAudio);
   beatFlash = Math.max(0, beatFlash - dt * 5);
 
   emit(hasAudio, dt, clock, beat);

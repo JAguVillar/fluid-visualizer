@@ -46,6 +46,9 @@ Se eligen desde el panel, arriba a la izquierda:
 | `B` | Bloom |
 | `S` | Sunrays |
 | `↑` `↓` | Sensibilidad |
+| `T` | Tap tempo: marcá el pulso con la tecla |
+| `Espacio` | Marcar el 1 del compás |
+| `A` | Volver al tempo automático |
 | `C` | Limpiar el lienzo |
 | `R` | Volver a los valores base |
 | `?` | La lista de atajos, en pantalla |
@@ -93,6 +96,10 @@ del recalentamiento antes de que se note a simple vista. Si empieza a subir,
 apagá *Sunrays* primero — su máscara se calcula a resolución de tinta completa
 y es el pase más caro del post-procesado. Después *Bloom*.
 
+Si el tempo que muestra el panel no es el del tema —puede pasar en una mezcla
+larga, con dos temas sonando a la vez— marcalo con `T` y seguí. Si el 1
+quedó corrido, `Espacio` sobre el 1.
+
 Si se corta la entrada de audio, el visualizador lo detecta y reintenta solo
 hasta ocho veces, avisando en el panel. Si se pierde el contexto de video,
 se recupera solo sin recargar.
@@ -109,10 +116,29 @@ se recupera solo sin recargar.
 - [ ] Verificar que la fuente de audio quedó bien elegida **después** de
       enchufar todo, no antes.
 
+## Tempo
+
+El panel muestra el tempo estimado en BPM, cuatro puntos con la posición dentro
+del compás —el primero, más grande, es el 1— y el compás dentro de la frase de
+cuatro. La lectura se apaga cuando no hay enganche: eso es información, dice
+que el visual no está sobre la grilla.
+
+Engancha solo, en uno o dos segundos, y sigue los cambios de tempo. Dos cosas
+quedan a mano porque la música no da la información para resolverlas:
+
+- **Dónde cae el 1.** En un cuatro por cuatro los cuatro pulsos suenan casi
+  igual. Apretá `Espacio` sobre el 1 y el compás se alinea; no hace falta
+  precisión, toma el pulso más cercano.
+- **El tempo cuando no hay percusión.** En una intro de pads no hay pulso que
+  medir. Marcá cuatro golpecitos con `T` y el reloj queda puesto a mano
+  hasta que aprietes `A`.
+
+Un tempo puesto con el tap sobrevive a que se corte la entrada de audio.
+
 ## Ajustes
 
 El panel muestra el nivel de graves, medios, agudos y nivel general, más un LED
-que se enciende con cada golpe detectado. Debajo hay cuatro grupos de controles:
+que se enciende con cada golpe detectado y la lectura de tempo. Debajo hay cuatro grupos de controles:
 
 - **Reacción al audio** — sensibilidad, ganancia automática, respuesta (cuánto
   suaviza el análisis: más bajo reacciona más rápido pero tiembla más), fuerza
