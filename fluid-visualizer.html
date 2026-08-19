@@ -62,6 +62,7 @@
 
   /* ---- source buttons ---- */
   .srcs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;background:var(--line-soft)}
+  .srcs.two{grid-template-columns:1fr 1fr}
   .src{
     background:rgba(255,255,255,.02);border:0;color:var(--ink-dim);
     font:inherit;font-size:9px;letter-spacing:.1em;text-transform:uppercase;
@@ -223,6 +224,17 @@
         <button id="bReset">Valores base</button>
       </div>
     </div>
+
+    <div class="group">
+      <div class="glabel">Post-procesado</div>
+      <div class="srcs two">
+        <button class="src" id="bBloom">Bloom</button>
+        <button class="src" id="bSun">Sunrays</button>
+      </div>
+      <div class="fader" style="margin-top:12px"><div class="top"><span class="nm">Intensidad del bloom</span><span class="vl" id="vBInt"></span></div><input type="range" id="sBInt" min="0" max="2" step="0.05"></div>
+      <div class="fader"><div class="top"><span class="nm">Umbral del bloom</span><span class="vl" id="vBThr"></span></div><input type="range" id="sBThr" min="0" max="1.5" step="0.05"></div>
+      <div class="fader"><div class="top"><span class="nm">Fuerza de los rayos</span><span class="vl" id="vSunW"></span></div><input type="range" id="sSunW" min="0" max="2" step="0.05"></div>
+    </div>
   </div>
 </div>
 
@@ -260,7 +272,9 @@ const BASE = {
   dissipation: 1.0, viscosity: 0.2,
   pressure: 0.8, iterations: 20,
   curl: 30, splatSize: 0.28,
-  sensitivity: 1.4, force: 1.0, hueDrift: 0.35
+  sensitivity: 1.4, force: 1.0, hueDrift: 0.35,
+  bloom: true, bloomIntensity: 0.8, bloomThreshold: 0.6,
+  sunrays: true, sunraysWeight: 1.0
 };
 const cfg = Object.assign({}, BASE);
 
@@ -383,11 +397,111 @@ void main(){
   outColor = vec4(v, 0.0, 1.0);
 }`;
 
+/* --- post-procesado: bloom --- */
+
+// Aísla lo que supera el umbral, con una rodilla suave para que la
+// transición no se vea como un recorte duro.
+const F_BLOOM_PREFILTER = H + `
+uniform sampler2D uTex;
+uniform vec3 curve;
+uniform float threshold;
+void main(){
+  vec3 c = texture(uTex, vUv).rgb;
+  float br = max(c.r, max(c.g, c.b));
+  float rq = clamp(br - curve.x, 0.0, curve.y);
+  rq = curve.z * rq * rq;
+  c *= max(rq, br - threshold) / max(br, 0.0001);
+  outColor = vec4(c, 0.0);
+}`;
+
+// Promedio de los cuatro vecinos. Se usa tanto para bajar como para subir
+// por la cadena de mipmaps.
+const F_BLOOM_BLUR = H + `
+uniform sampler2D uTex;
+void main(){
+  vec4 sum = texture(uTex, vL) + texture(uTex, vR)
+           + texture(uTex, vT) + texture(uTex, vB);
+  outColor = sum * 0.25;
+}`;
+
+const F_BLOOM_FINAL = H + `
+uniform sampler2D uTex;
+uniform float intensity;
+void main(){
+  vec4 sum = texture(uTex, vL) + texture(uTex, vR)
+           + texture(uTex, vT) + texture(uTex, vB);
+  outColor = sum * 0.25 * intensity;
+}`;
+
+/* --- post-procesado: sunrays --- */
+
+// Guarda en alpha el inverso del brillo: la tinta ocluye la luz y los
+// rayos salen de los huecos entre filamentos.
+const F_SUNRAYS_MASK = H + `
+uniform sampler2D uTex;
+void main(){
+  vec4 c = texture(uTex, vUv);
+  float br = max(c.r, max(c.g, c.b));
+  c.a = 1.0 - min(max(br * 20.0, 0.0), 0.8);
+  outColor = c;
+}`;
+
+// Marcha radial desde el centro acumulando oclusión con decaimiento.
+const F_SUNRAYS = H + `
+uniform sampler2D uTex;
+uniform float weight;
+#define ITERATIONS 16
+void main(){
+  float Density = 0.3;
+  float Decay = 0.95;
+  float Exposure = 0.7;
+
+  vec2 coord = vUv;
+  vec2 dir = vUv - 0.5;
+  dir *= 1.0 / float(ITERATIONS) * Density;
+  float illuminationDecay = 1.0;
+  float color = texture(uTex, vUv).a;
+
+  for (int i = 0; i < ITERATIONS; i++){
+    coord -= dir;
+    float col = texture(uTex, coord).a;
+    color += col * illuminationDecay * weight;
+    illuminationDecay *= Decay;
+  }
+  outColor = vec4(color * Exposure, 0.0, 0.0, 1.0);
+}`;
+
+// Desenfoque separable de tres taps. texelSize se pasa con un solo eje
+// distinto de cero por pasada.
+const F_BLUR = H + `
+uniform sampler2D uTex;
+void main(){
+  vec4 sum = texture(uTex, vUv) * 0.29411764
+           + texture(uTex, vL)  * 0.35294117
+           + texture(uTex, vR)  * 0.35294117;
+  outColor = sum;
+}`;
+
+/* --- display --- */
+
 const F_DISPLAY = H + `
 uniform sampler2D uTex;
+uniform sampler2D uBloom;
+uniform sampler2D uSunrays;
+uniform sampler2D uDither;
+uniform vec2 ditherScale;
 uniform vec2 texelSize;
+uniform float uBloomOn;
+uniform float uSunraysOn;
+
+vec3 linearToGamma(vec3 color){
+  color = max(color, vec3(0.0));
+  return max(1.055 * pow(color, vec3(0.416666667)) - 0.055, vec3(0.0));
+}
+
 void main(){
   vec3 c  = texture(uTex, vUv).rgb;
+
   vec3 lc = texture(uTex, vL).rgb;
   vec3 rc = texture(uTex, vR).rgb;
   vec3 tc = texture(uTex, vT).rgb;
@@ -397,6 +511,21 @@ void main(){
   vec3 n = normalize(vec3(dx, dy, length(texelSize)));
   float diffuse = clamp(dot(n, vec3(0.0, 0.0, 1.0)) + 0.72, 0.72, 1.0);
   c *= diffuse;
+
+  vec3 bloom = texture(uBloom, vUv).rgb * uBloomOn;
+
+  // Los rayos oscurecen tanto la tinta como el bloom, que es lo que da la
+  // sensación de volumen. Con sunrays apagado el factor queda en 1.
+  float rays = texture(uSunrays, vUv).r;
+  float sun = mix(1.0, rays, uSunraysOn);
+  c *= sun;
+  bloom *= sun;
+
+  // Ruido de ±1/255 antes del gamma: sin esto el degradé del glow banda.
+  float noise = texture(uDither, vUv * ditherScale).r * 2.0 - 1.0;
+  bloom += noise / 255.0;
+  c += linearToGamma(bloom) * uBloomOn;
+
   outColor = vec4(c, 1.0);
 }`;
 
@@ -435,7 +564,13 @@ const P = {
   divergence:Program(F_DIVERGENCE),
   pressure:  Program(F_PRESSURE),
   gradient:  Program(F_GRADIENT),
-  display:   Program(F_DISPLAY)
+  display:   Program(F_DISPLAY),
+  bloomPre:  Program(F_BLOOM_PREFILTER),
+  bloomBlur: Program(F_BLOOM_BLUR),
+  bloomFinal:Program(F_BLOOM_FINAL),
+  sunMask:   Program(F_SUNRAYS_MASK),
+  sunrays:   Program(F_SUNRAYS),
+  blur:      Program(F_BLUR)
 };
 
 // quad
@@ -492,6 +627,29 @@ function createDouble(w, h, internal, format, type, filter){
 
 /* ========== 5. BÚFERES DE SIMULACIÓN ========== */
 let dye, velocity, divergence, curlTex, pressure;
+let bloomTex, bloomChain = [], sunraysTex, sunraysTemp;
+
+const BLOOM_RES = 256, BLOOM_LEVELS = 8, SUNRAYS_RES = 196, DITHER_SIZE = 64;
+
+// Pavel carga un PNG de ruido; acá se genera por código para no romper la
+// restricción de archivo único sin assets ni red. Mismo tamaño (64x64).
+function createDitherTexture(){
+  const px = new Uint8Array(DITHER_SIZE * DITHER_SIZE);
+  for (let i = 0; i < px.length; i++) px[i] = Math.random() * 256;
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, DITHER_SIZE, DITHER_SIZE, 0,
+                gl.RED, gl.UNSIGNED_BYTE, px);
+  return {
+    attach(id){ gl.activeTexture(gl.TEXTURE0 + id); gl.bindTexture(gl.TEXTURE_2D, tex); return id; }
+  };
+}
+const ditherTex = createDitherTexture();
 
 function dims(res){
   let ar = gl.drawingBufferWidth / gl.drawingBufferHeight;
@@ -510,6 +668,27 @@ function initFramebuffers(){
   pressure   = createDouble(s.w, s.h, gl.R16F,    gl.RED,  gl.HALF_FLOAT, gl.NEAREST);
   divergence = createFBO   (s.w, s.h, gl.R16F,    gl.RED,  gl.HALF_FLOAT, gl.NEAREST);
   curlTex    = createFBO   (s.w, s.h, gl.R16F,    gl.RED,  gl.HALF_FLOAT, gl.NEAREST);
+
+  initPostFramebuffers();
+}
+
+function initPostFramebuffers(){
+  const F = gl.LINEAR;
+
+  // Cadena de bloom: cada nivel es la mitad del anterior. Bajar y volver a
+  // subir por ella es lo que ensancha el glow sin un blur gaussiano caro.
+  const b = dims(BLOOM_RES);
+  bloomTex = createFBO(b.w, b.h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, F);
+  bloomChain = [];
+  for (let i = 0; i < BLOOM_LEVELS; i++){
+    const w = b.w >> (i + 1), h = b.h >> (i + 1);
+    if (w < 2 || h < 2) break;
+    bloomChain.push(createFBO(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, F));
+  }
+
+  const r = dims(SUNRAYS_RES);
+  sunraysTex  = createFBO(r.w, r.h, gl.R16F, gl.RED, gl.HALF_FLOAT, F);
+  sunraysTemp = createFBO(r.w, r.h, gl.R16F, gl.RED, gl.HALF_FLOAT, F);
 }
 
 function resize(){
@@ -604,10 +783,90 @@ function step(dt, curlAmt, dissAmt){
   blit(dye.write); dye.swap();
 }
 
+function applyBloom(source, dest){
+  if (bloomChain.length < 2) return;
+  gl.disable(gl.BLEND);
+
+  const knee = cfg.bloomThreshold * 0.7 + 0.0001;
+  P.bloomPre.use();
+  gl.uniform3f(P.bloomPre.u.curve, cfg.bloomThreshold - knee, knee * 2, 0.25 / knee);
+  gl.uniform1f(P.bloomPre.u.threshold, cfg.bloomThreshold);
+  gl.uniform1i(P.bloomPre.u.uTex, source.attach(0));
+  blit(dest);
+
+  // Bajada por la cadena.
+  let last = dest;
+  P.bloomBlur.use();
+  for (const level of bloomChain){
+    gl.uniform2f(P.bloomBlur.u.texelSize, last.tx, last.ty);
+    gl.uniform1i(P.bloomBlur.u.uTex, last.attach(0));
+    blit(level);
+    last = level;
+  }
+
+  // Subida, acumulando en aditivo sobre lo que ya había en cada nivel.
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.enable(gl.BLEND);
+  for (let i = bloomChain.length - 2; i >= 0; i--){
+    const base = bloomChain[i];
+    gl.uniform2f(P.bloomBlur.u.texelSize, last.tx, last.ty);
+    gl.uniform1i(P.bloomBlur.u.uTex, last.attach(0));
+    blit(base);
+    last = base;
+  }
+  gl.disable(gl.BLEND);
+
+  P.bloomFinal.use();
+  gl.uniform2f(P.bloomFinal.u.texelSize, last.tx, last.ty);
+  gl.uniform1i(P.bloomFinal.u.uTex, last.attach(0));
+  gl.uniform1f(P.bloomFinal.u.intensity, cfg.bloomIntensity);
+  blit(dest);
+}
+
+// `mask` es scratch: se pisa entero. Se le pasa dye.write, que el advect de
+// tinta del frame siguiente va a sobrescribir igual. Por eso esto tiene que
+// correr DESPUÉS de step() y sin ningún dye.swap() en el medio.
+function applySunrays(source, mask, dest){
+  gl.disable(gl.BLEND);
+  P.sunMask.use();
+  gl.uniform1i(P.sunMask.u.uTex, source.attach(0));
+  blit(mask);
+
+  P.sunrays.use();
+  gl.uniform1f(P.sunrays.u.weight, cfg.sunraysWeight);
+  gl.uniform1i(P.sunrays.u.uTex, mask.attach(0));
+  blit(dest);
+}
+
+function blurPass(target, temp, iterations){
+  P.blur.use();
+  for (let i = 0; i < iterations; i++){
+    gl.uniform2f(P.blur.u.texelSize, target.tx, 0);
+    gl.uniform1i(P.blur.u.uTex, target.attach(0));
+    blit(temp);
+    gl.uniform2f(P.blur.u.texelSize, 0, target.ty);
+    gl.uniform1i(P.blur.u.uTex, temp.attach(0));
+    blit(target);
+  }
+}
+
 function render(){
+  if (cfg.bloom) applyBloom(dye.read, bloomTex);
+  if (cfg.sunrays){
+    applySunrays(dye.read, dye.write, sunraysTex);
+    blurPass(sunraysTex, sunraysTemp, 1);
+  }
+
   P.display.use();
   gl.uniform2f(P.display.u.texelSize, dye.tx, dye.ty);
   gl.uniform1i(P.display.u.uTex, dye.read.attach(0));
+  gl.uniform1i(P.display.u.uBloom, bloomTex.attach(1));
+  gl.uniform1i(P.display.u.uSunrays, sunraysTex.attach(2));
+  gl.uniform1i(P.display.u.uDither, ditherTex.attach(3));
+  gl.uniform2f(P.display.u.ditherScale,
+    gl.drawingBufferWidth / DITHER_SIZE, gl.drawingBufferHeight / DITHER_SIZE);
+  gl.uniform1f(P.display.u.uBloomOn, cfg.bloom ? 1 : 0);
+  gl.uniform1f(P.display.u.uSunraysOn, cfg.sunrays ? 1 : 0);
   blit(null);
 }
 
@@ -868,14 +1127,28 @@ const faders = [
   ['sDiss','vDiss','dissipation', v => v.toFixed(2)],
   ['sVisc','vVisc','viscosity',   v => v.toFixed(2)],
   ['sSim','vSim','simRes',        v => v.toFixed(0) + ' px'],
-  ['sDye','vDye','dyeRes',        v => v.toFixed(0) + ' px']
+  ['sDye','vDye','dyeRes',        v => v.toFixed(0) + ' px'],
+  ['sBInt','vBInt','bloomIntensity', v => v.toFixed(2)],
+  ['sBThr','vBThr','bloomThreshold', v => v.toFixed(2)],
+  ['sSunW','vSunW','sunraysWeight',  v => v.toFixed(2)]
 ];
+
+// Interruptores on/off. Comparten el estilo de los botones de fuente.
+const toggles = [['bBloom','bloom'], ['bSun','sunrays']];
 
 function syncFaders(){
   for (const [sid, vid, key, fmt] of faders){
     el(sid).value = cfg[key];
     el(vid).textContent = fmt(cfg[key]);
   }
+  for (const [bid, key] of toggles) el(bid).classList.toggle('on', cfg[key]);
+}
+
+for (const [bid, key] of toggles){
+  el(bid).addEventListener('click', () => {
+    cfg[key] = !cfg[key];
+    el(bid).classList.toggle('on', cfg[key]);
+  });
 }
 for (const [sid, vid, key, fmt] of faders){
   el(sid).addEventListener('input', e => {
