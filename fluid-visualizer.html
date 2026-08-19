@@ -72,6 +72,17 @@
   .src.on{background:rgba(125,211,192,.14);color:var(--live)}
   .src:focus-visible{outline:1px solid var(--live);outline-offset:-1px}
 
+  #devSel{
+    width:100%;margin-top:9px;
+    background:rgba(255,255,255,.02);color:var(--ink-dim);
+    border:0;border-bottom:1px solid var(--line-soft);
+    font:inherit;font-size:9px;letter-spacing:.05em;
+    padding:7px 4px;cursor:pointer;
+  }
+  #devSel:hover{color:var(--ink)}
+  #devSel:focus-visible{outline:1px solid var(--live);outline-offset:-1px}
+  #devSel option{background:#0d0d0e;color:var(--ink)}
+
   .status{
     margin-top:9px;font-size:9.5px;line-height:1.5;color:var(--ink-faint);
     display:flex;gap:6px;align-items:flex-start;
@@ -184,6 +195,7 @@
         <button class="src" id="bTab">Pestaña</button>
         <button class="src" id="bFile">Archivo</button>
       </div>
+      <select id="devSel" title="Entrada de audio"></select>
       <div class="status" id="status"><span class="dot"></span><span>Sin audio. El fluido se mueve solo.</span></div>
       <div class="transport" id="transport">
         <button id="bPlay">Pausar</button>
@@ -904,7 +916,7 @@ function clearAll(){
 
 /* ========== 7. AUDIO ========== */
 let audioCtx = null, analyser = null, freqData = null, mediaStream = null;
-let audioEl = null, fileSrcNode = null, currentSource = null;
+let audioEl = null, fileSrcNode = null, micSrcNode = null, currentSource = null;
 
 const el = id => document.getElementById(id);
 const statusEl = el('status'), statusTxt = statusEl.querySelector('span:last-child');
@@ -930,24 +942,61 @@ function teardown(){
   if (mediaStream){ mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
   if (audioEl){ audioEl.pause(); }
   if (fileSrcNode){ try{ fileSrcNode.disconnect(); }catch(e){} }
+  if (micSrcNode){ try{ micSrcNode.disconnect(); }catch(e){} micSrcNode = null; }
   el('transport').classList.remove('show');
   el('track').textContent = '';
   ['bMic','bTab','bFile'].forEach(id => el(id).classList.remove('on'));
+}
+
+/* --- entradas de audio disponibles ---
+   enumerateDevices() devuelve las entradas SIN etiqueta mientras no se haya
+   concedido el permiso, así que la lista recién se vuelve útil después del
+   primer getUserMedia. Por eso useMic() la repuebla al conectar. */
+async function refreshDevices(){
+  const sel = el('devSel');
+  let inputs = [];
+  try{
+    const all = await navigator.mediaDevices.enumerateDevices();
+    inputs = all.filter(d => d.kind === 'audioinput');
+  }catch(e){ /* navegador sin soporte o permiso denegado */ }
+
+  const previo = sel.value;
+  sel.innerHTML = '';
+  if (!inputs.length){
+    sel.appendChild(new Option('Sin entradas detectadas', ''));
+    return;
+  }
+  sel.appendChild(new Option('Entrada por defecto del sistema', ''));
+  for (const d of inputs){
+    sel.appendChild(new Option(d.label || 'Entrada sin identificar (falta permiso)', d.deviceId));
+  }
+  if (previo && inputs.some(d => d.deviceId === previo)) sel.value = previo;
 }
 
 async function useMic(){
   teardown();
   try{
     const ctx = ensureCtx();
-    mediaStream = await navigator.mediaDevices.getUserMedia({
-      audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false }
-    });
-    ctx.createMediaStreamSource(mediaStream).connect(analyser);
+    const id = el('devSel').value;
+    // Los tres flags en false son deliberados: el AGC del navegador aplastaría
+    // justo la dinámica de la que vive el visual.
+    const audio = { echoCancellation:false, noiseSuppression:false, autoGainControl:false };
+    if (id) audio.deviceId = { exact: id };
+
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio });
+    micSrcNode = ctx.createMediaStreamSource(mediaStream);
+    micSrcNode.connect(analyser);
     currentSource = 'mic';
     el('bMic').classList.add('on');
-    setStatus('Escuchando por micrófono.', 'live');
+
+    // Con el permiso ya concedido, ahora sí vienen los nombres reales.
+    await refreshDevices();
+    const track = mediaStream.getAudioTracks()[0];
+    const usado = track && track.getSettings ? track.getSettings().deviceId : null;
+    if (usado) el('devSel').value = usado;
+    setStatus('Escuchando: ' + (track ? track.label : 'entrada de audio'), 'live');
   }catch(err){
-    setStatus('No se pudo abrir el micrófono: ' + err.name + '. Revisá el permiso del sitio.', 'err');
+    setStatus('No se pudo abrir la entrada: ' + err.name + '. Revisá el permiso del sitio.', 'err');
   }
 }
 
@@ -995,6 +1044,15 @@ function useFile(file){
   el('bPlay').textContent = 'Pausar';
   setStatus('Reproduciendo el archivo.', 'live');
 }
+
+// Cambiar de entrada con el micrófono ya activo la reabre en caliente.
+el('devSel').onchange = () => { if (currentSource === 'mic') useMic(); };
+
+// Sin esto, enchufar la interfaz con la página ya abierta no la haría aparecer.
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener){
+  navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
+}
+refreshDevices();
 
 el('bMic').onclick = useMic;
 el('bTab').onclick = useTab;
