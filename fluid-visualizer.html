@@ -1,0 +1,952 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Fluid — visualizador de audio</title>
+<style>
+  :root{
+    --ink:#e8e6e1;
+    --ink-dim:#8a8781;
+    --ink-faint:#4a4844;
+    --line:rgba(232,230,225,.14);
+    --line-soft:rgba(232,230,225,.07);
+    --panel:rgba(10,10,11,.72);
+    --live:#7dd3c0;
+    --hot:#ff6b4a;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:#000}
+  body{
+    font-family:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    color:var(--ink);
+    -webkit-font-smoothing:antialiased;
+  }
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+
+  /* ---- console ---- */
+  #console{
+    position:fixed;top:16px;left:16px;width:290px;
+    background:var(--panel);
+    backdrop-filter:blur(20px) saturate(1.4);
+    -webkit-backdrop-filter:blur(20px) saturate(1.4);
+    border:1px solid var(--line);
+    z-index:10;
+    display:flex;flex-direction:column;
+    max-height:calc(100vh - 32px);
+  }
+  #console.folded .body{display:none}
+
+  .head{
+    display:flex;align-items:baseline;gap:8px;
+    padding:11px 13px;border-bottom:1px solid var(--line);
+    cursor:pointer;user-select:none;flex:none;
+  }
+  .head h1{
+    font-size:10px;font-weight:600;letter-spacing:.22em;text-transform:uppercase;
+  }
+  .head .rate{
+    margin-left:auto;font-size:9px;color:var(--ink-faint);
+    letter-spacing:.1em;font-variant-numeric:tabular-nums;
+  }
+  .head .caret{font-size:9px;color:var(--ink-faint)}
+
+  .body{overflow-y:auto;overscroll-behavior:contain}
+  .body::-webkit-scrollbar{width:5px}
+  .body::-webkit-scrollbar-thumb{background:var(--line)}
+
+  .group{padding:13px;border-bottom:1px solid var(--line-soft)}
+  .group:last-child{border-bottom:0}
+  .glabel{
+    font-size:8.5px;letter-spacing:.24em;text-transform:uppercase;
+    color:var(--ink-faint);margin-bottom:10px;
+  }
+
+  /* ---- source buttons ---- */
+  .srcs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;background:var(--line-soft)}
+  .src{
+    background:rgba(255,255,255,.02);border:0;color:var(--ink-dim);
+    font:inherit;font-size:9px;letter-spacing:.1em;text-transform:uppercase;
+    padding:9px 4px;cursor:pointer;transition:color .15s,background .15s;
+  }
+  .src:hover{color:var(--ink);background:rgba(255,255,255,.05)}
+  .src.on{background:rgba(125,211,192,.14);color:var(--live)}
+  .src:focus-visible{outline:1px solid var(--live);outline-offset:-1px}
+
+  .status{
+    margin-top:9px;font-size:9.5px;line-height:1.5;color:var(--ink-faint);
+    display:flex;gap:6px;align-items:flex-start;
+  }
+  .status .dot{
+    width:5px;height:5px;flex:none;margin-top:5px;border-radius:50%;
+    background:var(--ink-faint);transition:background .2s;
+  }
+  .status.live .dot{background:var(--live);box-shadow:0 0 7px var(--live)}
+  .status.err .dot{background:var(--hot)}
+  .status.err span{color:#c98d7d}
+
+  .transport{display:none;margin-top:9px;gap:1px;background:var(--line-soft)}
+  .transport.show{display:flex}
+  .transport button{
+    flex:1;background:rgba(255,255,255,.02);border:0;color:var(--ink-dim);
+    font:inherit;font-size:9px;letter-spacing:.1em;text-transform:uppercase;
+    padding:8px;cursor:pointer;
+  }
+  .transport button:hover{color:var(--ink);background:rgba(255,255,255,.05)}
+  .track{
+    margin-top:7px;font-size:9px;color:var(--ink-faint);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+
+  /* ---- meters : channel strip ---- */
+  .meters{display:flex;flex-direction:column;gap:7px}
+  .meter{display:grid;grid-template-columns:34px 1fr 26px;align-items:center;gap:8px}
+  .meter b{
+    font-size:8.5px;font-weight:400;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--ink-dim);
+  }
+  .bar{height:3px;background:rgba(255,255,255,.07);position:relative;overflow:hidden}
+  .bar i{
+    position:absolute;inset:0 auto 0 0;width:0%;
+    transition:width .045s linear;
+  }
+  .meter em{
+    font-style:normal;font-size:9px;color:var(--ink-faint);
+    font-variant-numeric:tabular-nums;text-align:right;
+  }
+  .beat{
+    margin-top:10px;display:flex;align-items:center;gap:8px;
+    font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint);
+  }
+  .beat .led{
+    width:7px;height:7px;border-radius:50%;
+    background:rgba(255,255,255,.09);transition:background .05s,box-shadow .05s;
+  }
+  .beat .led.hit{background:var(--hot);box-shadow:0 0 11px var(--hot)}
+
+  /* ---- faders ---- */
+  .fader{margin-bottom:12px}
+  .fader:last-child{margin-bottom:0}
+  .fader .top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:5px}
+  .fader .nm{font-size:9.5px;color:var(--ink-dim);letter-spacing:.04em}
+  .fader .vl{font-size:9.5px;color:var(--ink);font-variant-numeric:tabular-nums}
+  input[type=range]{
+    -webkit-appearance:none;appearance:none;width:100%;height:14px;
+    background:transparent;cursor:pointer;display:block;
+  }
+  input[type=range]::-webkit-slider-runnable-track{height:2px;background:rgba(255,255,255,.12)}
+  input[type=range]::-moz-range-track{height:2px;background:rgba(255,255,255,.12)}
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;width:2px;height:12px;background:var(--ink);
+    margin-top:-5px;border-radius:0;border:0;
+  }
+  input[type=range]::-moz-range-thumb{width:2px;height:12px;background:var(--ink);border:0;border-radius:0}
+  input[type=range]:focus-visible{outline:1px solid var(--live);outline-offset:2px}
+
+  .acts{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line-soft)}
+  .acts button{
+    background:rgba(255,255,255,.02);border:0;color:var(--ink-dim);
+    font:inherit;font-size:9px;letter-spacing:.1em;text-transform:uppercase;
+    padding:9px;cursor:pointer;
+  }
+  .acts button:hover{color:var(--ink);background:rgba(255,255,255,.05)}
+
+  .hint{
+    position:fixed;bottom:14px;left:16px;z-index:10;
+    font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:rgba(232,230,225,.2);
+  }
+  #fatal{
+    position:fixed;inset:0;display:none;place-items:center;padding:32px;
+    background:#000;z-index:50;text-align:center;font-size:12px;line-height:1.7;color:var(--ink-dim);
+  }
+  @media (max-width:560px){
+    #console{width:calc(100vw - 24px);top:12px;left:12px}
+    .hint{display:none}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .bar i{transition:none}
+  }
+</style>
+
+<canvas id="c"></canvas>
+
+<div id="console">
+  <div class="head" id="head">
+    <h1>Fluid</h1>
+    <span class="rate" id="rate">—</span>
+    <span class="caret" id="caret">▾</span>
+  </div>
+
+  <div class="body">
+    <div class="group">
+      <div class="glabel">Fuente de audio</div>
+      <div class="srcs">
+        <button class="src" id="bMic">Micrófono</button>
+        <button class="src" id="bTab">Pestaña</button>
+        <button class="src" id="bFile">Archivo</button>
+      </div>
+      <div class="status" id="status"><span class="dot"></span><span>Sin audio. El fluido se mueve solo.</span></div>
+      <div class="transport" id="transport">
+        <button id="bPlay">Pausar</button>
+        <button id="bRestart">Reiniciar</button>
+      </div>
+      <div class="track" id="track"></div>
+      <input type="file" id="filePick" accept="audio/*" hidden>
+    </div>
+
+    <div class="group">
+      <div class="glabel">Análisis</div>
+      <div class="meters">
+        <div class="meter"><b>Graves</b><div class="bar"><i id="mB" style="background:#ff6b4a"></i></div><em id="nB">0</em></div>
+        <div class="meter"><b>Medios</b><div class="bar"><i id="mM" style="background:#e8c46a"></i></div><em id="nM">0</em></div>
+        <div class="meter"><b>Agudos</b><div class="bar"><i id="mT" style="background:#7dd3c0"></i></div><em id="nT">0</em></div>
+        <div class="meter"><b>Nivel</b><div class="bar"><i id="mR" style="background:#8f9dff"></i></div><em id="nR">0</em></div>
+      </div>
+      <div class="beat"><span class="led" id="led"></span><span>Golpe detectado</span></div>
+    </div>
+
+    <div class="group">
+      <div class="glabel">Reacción al audio</div>
+      <div class="fader"><div class="top"><span class="nm">Sensibilidad</span><span class="vl" id="vSens"></span></div><input type="range" id="sSens" min="0.2" max="4" step="0.05"></div>
+      <div class="fader"><div class="top"><span class="nm">Fuerza del golpe</span><span class="vl" id="vForce"></span></div><input type="range" id="sForce" min="0" max="3" step="0.05"></div>
+      <div class="fader"><div class="top"><span class="nm">Tamaño de la mancha</span><span class="vl" id="vSize"></span></div><input type="range" id="sSize" min="0.05" max="1" step="0.01"></div>
+      <div class="fader"><div class="top"><span class="nm">Filamentos (agudos)</span><span class="vl" id="vCurl"></span></div><input type="range" id="sCurl" min="0" max="60" step="1"></div>
+      <div class="fader"><div class="top"><span class="nm">Movimiento del color</span><span class="vl" id="vHue"></span></div><input type="range" id="sHue" min="0" max="1" step="0.01"></div>
+    </div>
+
+    <div class="group">
+      <div class="glabel">Fluido</div>
+      <div class="fader"><div class="top"><span class="nm">Disolución de tinta</span><span class="vl" id="vDiss"></span></div><input type="range" id="sDiss" min="0.1" max="4" step="0.05"></div>
+      <div class="fader"><div class="top"><span class="nm">Viscosidad</span><span class="vl" id="vVisc"></span></div><input type="range" id="sVisc" min="0" max="4" step="0.05"></div>
+      <div class="fader"><div class="top"><span class="nm">Resolución de simulación</span><span class="vl" id="vSim"></span></div><input type="range" id="sSim" min="64" max="384" step="32"></div>
+      <div class="fader"><div class="top"><span class="nm">Resolución de tinta</span><span class="vl" id="vDye"></span></div><input type="range" id="sDye" min="256" max="1536" step="128"></div>
+      <div class="acts">
+        <button id="bClear">Limpiar</button>
+        <button id="bReset">Valores base</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="hint">Arrastrá sobre el lienzo · H oculta el panel</div>
+<div id="fatal"></div>
+
+<script>
+"use strict";
+
+/* ========== 1. CONTEXTO WEBGL2 ========== */
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', {
+  alpha:false, depth:false, stencil:false, antialias:false, preserveDrawingBuffer:false
+});
+
+if (!gl) {
+  const f = document.getElementById('fatal');
+  f.style.display = 'grid';
+  f.textContent = 'Este navegador no tiene WebGL2. Probá con Chrome, Edge o Firefox actualizados.';
+  throw new Error('no webgl2');
+}
+if (!gl.getExtension('EXT_color_buffer_float')) {
+  const f = document.getElementById('fatal');
+  f.style.display = 'grid';
+  f.textContent = 'La placa de video no permite renderizar a texturas de punto flotante (EXT_color_buffer_float), que la simulación necesita.';
+  throw new Error('no float render');
+}
+gl.getExtension('OES_texture_float_linear');
+
+/* ========== 2. PARÁMETROS ========== */
+const BASE = {
+  simRes: 192, dyeRes: 1024,
+  dissipation: 1.0, viscosity: 0.3,
+  pressure: 0.8, iterations: 20,
+  curl: 26, splatSize: 0.28,
+  sensitivity: 1.4, force: 1.0, hueDrift: 0.35
+};
+const cfg = Object.assign({}, BASE);
+
+/* ========== 3. SHADERS ========== */
+const VERT = `#version 300 es
+precision highp float;
+in vec2 aPos;
+out vec2 vUv, vL, vR, vT, vB;
+uniform vec2 texelSize;
+void main(){
+  vUv = aPos * 0.5 + 0.5;
+  vL = vUv - vec2(texelSize.x, 0.0);
+  vR = vUv + vec2(texelSize.x, 0.0);
+  vT = vUv + vec2(0.0, texelSize.y);
+  vB = vUv - vec2(0.0, texelSize.y);
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
+
+const H = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+in vec2 vUv, vL, vR, vT, vB;
+out vec4 outColor;
+`;
+
+const F_COPY = H + `
+uniform sampler2D uTex;
+uniform float value;
+void main(){ outColor = value * texture(uTex, vUv); }`;
+
+const F_SPLAT = H + `
+uniform sampler2D uTarget;
+uniform float aspect;
+uniform vec3 color;
+uniform vec2 point;
+uniform float radius;
+void main(){
+  vec2 p = vUv - point;
+  p.x *= aspect;
+  vec3 splat = exp(-dot(p,p) / radius) * color;
+  outColor = vec4(texture(uTarget, vUv).xyz + splat, 1.0);
+}`;
+
+const F_ADVECT = H + `
+uniform sampler2D uVelocity;
+uniform sampler2D uSource;
+uniform vec2 texelSize;
+uniform float dt;
+uniform float dissipation;
+void main(){
+  vec2 coord = vUv - dt * texture(uVelocity, vUv).xy * texelSize;
+  outColor = texture(uSource, coord) / (1.0 + dissipation * dt);
+}`;
+
+const F_CURL = H + `
+uniform sampler2D uVelocity;
+void main(){
+  float L = texture(uVelocity, vL).y;
+  float R = texture(uVelocity, vR).y;
+  float T = texture(uVelocity, vT).x;
+  float B = texture(uVelocity, vB).x;
+  outColor = vec4(0.5 * (R - L - T + B), 0.0, 0.0, 1.0);
+}`;
+
+const F_VORTICITY = H + `
+uniform sampler2D uVelocity;
+uniform sampler2D uCurl;
+uniform float curl;
+uniform float dt;
+void main(){
+  float L = texture(uCurl, vL).x;
+  float R = texture(uCurl, vR).x;
+  float T = texture(uCurl, vT).x;
+  float B = texture(uCurl, vB).x;
+  float C = texture(uCurl, vUv).x;
+  vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
+  force /= length(force) + 0.0001;
+  force *= curl * C;
+  force.y *= -1.0;
+  vec2 v = texture(uVelocity, vUv).xy + force * dt;
+  outColor = vec4(clamp(v, -1000.0, 1000.0), 0.0, 1.0);
+}`;
+
+const F_DIVERGENCE = H + `
+uniform sampler2D uVelocity;
+void main(){
+  float L = texture(uVelocity, vL).x;
+  float R = texture(uVelocity, vR).x;
+  float T = texture(uVelocity, vT).y;
+  float B = texture(uVelocity, vB).y;
+  vec2 C = texture(uVelocity, vUv).xy;
+  if (vL.x < 0.0) L = -C.x;
+  if (vR.x > 1.0) R = -C.x;
+  if (vT.y > 1.0) T = -C.y;
+  if (vB.y < 0.0) B = -C.y;
+  outColor = vec4(0.5 * (R - L + T - B), 0.0, 0.0, 1.0);
+}`;
+
+const F_PRESSURE = H + `
+uniform sampler2D uPressure;
+uniform sampler2D uDivergence;
+void main(){
+  float L = texture(uPressure, vL).x;
+  float R = texture(uPressure, vR).x;
+  float T = texture(uPressure, vT).x;
+  float B = texture(uPressure, vB).x;
+  float d = texture(uDivergence, vUv).x;
+  outColor = vec4((L + R + B + T - d) * 0.25, 0.0, 0.0, 1.0);
+}`;
+
+const F_GRADIENT = H + `
+uniform sampler2D uPressure;
+uniform sampler2D uVelocity;
+void main(){
+  float L = texture(uPressure, vL).x;
+  float R = texture(uPressure, vR).x;
+  float T = texture(uPressure, vT).x;
+  float B = texture(uPressure, vB).x;
+  vec2 v = texture(uVelocity, vUv).xy - vec2(R - L, T - B);
+  outColor = vec4(v, 0.0, 1.0);
+}`;
+
+const F_DISPLAY = H + `
+uniform sampler2D uTex;
+uniform vec2 texelSize;
+void main(){
+  vec3 c  = texture(uTex, vUv).rgb;
+  vec3 lc = texture(uTex, vL).rgb;
+  vec3 rc = texture(uTex, vR).rgb;
+  vec3 tc = texture(uTex, vT).rgb;
+  vec3 bc = texture(uTex, vB).rgb;
+  float dx = length(rc) - length(lc);
+  float dy = length(tc) - length(bc);
+  vec3 n = normalize(vec3(dx, dy, length(texelSize)));
+  float diffuse = clamp(dot(n, vec3(0.0, 0.0, 1.0)) + 0.72, 0.72, 1.0);
+  c *= diffuse;
+  outColor = vec4(c, 1.0);
+}`;
+
+/* ========== 4. UTILIDADES GL ========== */
+function compile(type, src){
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const vs = compile(gl.VERTEX_SHADER, VERT);
+
+function Program(fragSrc){
+  const p = gl.createProgram();
+  gl.attachShader(p, vs);
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragSrc));
+  gl.bindAttribLocation(p, 0, 'aPos');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++){
+    const name = gl.getActiveUniform(p, i).name;
+    u[name] = gl.getUniformLocation(p, name);
+  }
+  return { program: p, u, use(){ gl.useProgram(p); } };
+}
+
+const P = {
+  copy:      Program(F_COPY),
+  splat:     Program(F_SPLAT),
+  advect:    Program(F_ADVECT),
+  curl:      Program(F_CURL),
+  vorticity: Program(F_VORTICITY),
+  divergence:Program(F_DIVERGENCE),
+  pressure:  Program(F_PRESSURE),
+  gradient:  Program(F_GRADIENT),
+  display:   Program(F_DISPLAY)
+};
+
+// quad
+const vbo = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, -1,1, 1,1, 1,-1]), gl.STATIC_DRAW);
+const ibo = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0,1,2, 0,2,3]), gl.STATIC_DRAW);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.enableVertexAttribArray(0);
+
+function blit(target){
+  if (target == null){
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  } else {
+    gl.viewport(0, 0, target.w, target.h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+  }
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+}
+
+function createFBO(w, h, internal, format, type, filter){
+  gl.activeTexture(gl.TEXTURE0);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.viewport(0, 0, w, h);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  return {
+    tex, fbo, w, h, tx: 1/w, ty: 1/h,
+    attach(id){ gl.activeTexture(gl.TEXTURE0 + id); gl.bindTexture(gl.TEXTURE_2D, tex); return id; }
+  };
+}
+
+function createDouble(w, h, internal, format, type, filter){
+  let a = createFBO(w,h,internal,format,type,filter);
+  let b = createFBO(w,h,internal,format,type,filter);
+  return {
+    w, h, tx: 1/w, ty: 1/h,
+    get read(){ return a; }, set read(v){ a = v; },
+    get write(){ return b; }, set write(v){ b = v; },
+    swap(){ const t = a; a = b; b = t; }
+  };
+}
+
+/* ========== 5. BÚFERES DE SIMULACIÓN ========== */
+let dye, velocity, divergence, curlTex, pressure;
+
+function dims(res){
+  let ar = gl.drawingBufferWidth / gl.drawingBufferHeight;
+  if (ar < 1) ar = 1 / ar;
+  const min = Math.round(res), max = Math.round(res * ar);
+  return gl.drawingBufferWidth > gl.drawingBufferHeight
+    ? { w: max, h: min } : { w: min, h: max };
+}
+
+function initFramebuffers(){
+  const s = dims(cfg.simRes);
+  const d = dims(cfg.dyeRes);
+  const F = gl.LINEAR;
+  dye        = createDouble(d.w, d.h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, F);
+  velocity   = createDouble(s.w, s.h, gl.RG16F,   gl.RG,   gl.HALF_FLOAT, F);
+  pressure   = createDouble(s.w, s.h, gl.R16F,    gl.RED,  gl.HALF_FLOAT, gl.NEAREST);
+  divergence = createFBO   (s.w, s.h, gl.R16F,    gl.RED,  gl.HALF_FLOAT, gl.NEAREST);
+  curlTex    = createFBO   (s.w, s.h, gl.R16F,    gl.RED,  gl.HALF_FLOAT, gl.NEAREST);
+}
+
+function resize(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.floor(canvas.clientWidth * dpr);
+  const h = Math.floor(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h){
+    canvas.width = w; canvas.height = h;
+    initFramebuffers();
+  }
+}
+
+/* ========== 6. PASOS DE LA SIMULACIÓN ========== */
+function splat(x, y, dx, dy, color, radius){
+  P.splat.use();
+  gl.uniform1i(P.splat.u.uTarget, velocity.read.attach(0));
+  gl.uniform1f(P.splat.u.aspect, canvas.width / canvas.height);
+  gl.uniform2f(P.splat.u.point, x, y);
+  gl.uniform3f(P.splat.u.color, dx, dy, 0);
+  gl.uniform1f(P.splat.u.radius, radius);
+  blit(velocity.write); velocity.swap();
+
+  gl.uniform1i(P.splat.u.uTarget, dye.read.attach(0));
+  gl.uniform3f(P.splat.u.color, color[0], color[1], color[2]);
+  blit(dye.write); dye.swap();
+}
+
+function step(dt, curlAmt, dissAmt){
+  gl.disable(gl.BLEND);
+
+  P.curl.use();
+  gl.uniform2f(P.curl.u.texelSize, velocity.tx, velocity.ty);
+  gl.uniform1i(P.curl.u.uVelocity, velocity.read.attach(0));
+  blit(curlTex);
+
+  P.vorticity.use();
+  gl.uniform2f(P.vorticity.u.texelSize, velocity.tx, velocity.ty);
+  gl.uniform1i(P.vorticity.u.uVelocity, velocity.read.attach(0));
+  gl.uniform1i(P.vorticity.u.uCurl, curlTex.attach(1));
+  gl.uniform1f(P.vorticity.u.curl, curlAmt);
+  gl.uniform1f(P.vorticity.u.dt, dt);
+  blit(velocity.write); velocity.swap();
+
+  P.divergence.use();
+  gl.uniform2f(P.divergence.u.texelSize, velocity.tx, velocity.ty);
+  gl.uniform1i(P.divergence.u.uVelocity, velocity.read.attach(0));
+  blit(divergence);
+
+  P.copy.use();
+  gl.uniform1i(P.copy.u.uTex, pressure.read.attach(0));
+  gl.uniform1f(P.copy.u.value, cfg.pressure);
+  blit(pressure.write); pressure.swap();
+
+  P.pressure.use();
+  gl.uniform2f(P.pressure.u.texelSize, velocity.tx, velocity.ty);
+  gl.uniform1i(P.pressure.u.uDivergence, divergence.attach(0));
+  for (let i = 0; i < cfg.iterations; i++){
+    gl.uniform1i(P.pressure.u.uPressure, pressure.read.attach(1));
+    blit(pressure.write); pressure.swap();
+  }
+
+  P.gradient.use();
+  gl.uniform2f(P.gradient.u.texelSize, velocity.tx, velocity.ty);
+  gl.uniform1i(P.gradient.u.uPressure, pressure.read.attach(0));
+  gl.uniform1i(P.gradient.u.uVelocity, velocity.read.attach(1));
+  blit(velocity.write); velocity.swap();
+
+  P.advect.use();
+  gl.uniform2f(P.advect.u.texelSize, velocity.tx, velocity.ty);
+  gl.uniform1i(P.advect.u.uVelocity, velocity.read.attach(0));
+  gl.uniform1i(P.advect.u.uSource, velocity.read.attach(0));
+  gl.uniform1f(P.advect.u.dt, dt);
+  gl.uniform1f(P.advect.u.dissipation, cfg.viscosity);
+  blit(velocity.write); velocity.swap();
+
+  gl.uniform1i(P.advect.u.uVelocity, velocity.read.attach(0));
+  gl.uniform1i(P.advect.u.uSource, dye.read.attach(1));
+  gl.uniform1f(P.advect.u.dissipation, dissAmt);
+  blit(dye.write); dye.swap();
+}
+
+function render(){
+  P.display.use();
+  gl.uniform2f(P.display.u.texelSize, dye.tx, dye.ty);
+  gl.uniform1i(P.display.u.uTex, dye.read.attach(0));
+  blit(null);
+}
+
+function clearAll(){
+  P.copy.use();
+  gl.uniform1f(P.copy.u.value, 0);
+  gl.uniform1i(P.copy.u.uTex, dye.read.attach(0));
+  blit(dye.write); dye.swap();
+  gl.uniform1i(P.copy.u.uTex, velocity.read.attach(0));
+  blit(velocity.write); velocity.swap();
+}
+
+/* ========== 7. AUDIO ========== */
+let audioCtx = null, analyser = null, freqData = null, mediaStream = null;
+let audioEl = null, fileSrcNode = null, currentSource = null;
+
+const el = id => document.getElementById(id);
+const statusEl = el('status'), statusTxt = statusEl.querySelector('span:last-child');
+
+function setStatus(text, kind){
+  statusTxt.textContent = text;
+  statusEl.className = 'status' + (kind ? ' ' + kind : '');
+}
+
+function ensureCtx(){
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (!analyser){
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.72;
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+  }
+  return audioCtx;
+}
+
+function teardown(){
+  if (mediaStream){ mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+  if (audioEl){ audioEl.pause(); }
+  if (fileSrcNode){ try{ fileSrcNode.disconnect(); }catch(e){} }
+  el('transport').classList.remove('show');
+  el('track').textContent = '';
+  ['bMic','bTab','bFile'].forEach(id => el(id).classList.remove('on'));
+}
+
+async function useMic(){
+  teardown();
+  try{
+    const ctx = ensureCtx();
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false }
+    });
+    ctx.createMediaStreamSource(mediaStream).connect(analyser);
+    currentSource = 'mic';
+    el('bMic').classList.add('on');
+    setStatus('Escuchando por micrófono.', 'live');
+  }catch(err){
+    setStatus('No se pudo abrir el micrófono: ' + err.name + '. Revisá el permiso del sitio.', 'err');
+  }
+}
+
+async function useTab(){
+  teardown();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia){
+    setStatus('Este navegador no permite capturar audio de una pestaña.', 'err');
+    return;
+  }
+  try{
+    const ctx = ensureCtx();
+    mediaStream = await navigator.mediaDevices.getDisplayMedia({ video:true, audio:true });
+    if (mediaStream.getAudioTracks().length === 0){
+      teardown();
+      setStatus('Esa fuente vino sin audio. Elegí una pestaña y marcá "Compartir audio de la pestaña".', 'err');
+      return;
+    }
+    mediaStream.getVideoTracks().forEach(t => t.stop());
+    ctx.createMediaStreamSource(mediaStream).connect(analyser);
+    currentSource = 'tab';
+    el('bTab').classList.add('on');
+    setStatus('Escuchando el audio compartido.', 'live');
+  }catch(err){
+    setStatus('Captura cancelada o bloqueada: ' + err.name + '.', 'err');
+  }
+}
+
+function useFile(file){
+  teardown();
+  const ctx = ensureCtx();
+  if (!audioEl){
+    audioEl = new Audio();
+    audioEl.loop = true;
+    audioEl.crossOrigin = 'anonymous';
+  }
+  audioEl.src = URL.createObjectURL(file);
+  if (!fileSrcNode) fileSrcNode = ctx.createMediaElementSource(audioEl);
+  fileSrcNode.connect(analyser);
+  analyser.connect(ctx.destination);
+  audioEl.play();
+  currentSource = 'file';
+  el('bFile').classList.add('on');
+  el('transport').classList.add('show');
+  el('track').textContent = file.name;
+  el('bPlay').textContent = 'Pausar';
+  setStatus('Reproduciendo el archivo.', 'live');
+}
+
+el('bMic').onclick = useMic;
+el('bTab').onclick = useTab;
+el('bFile').onclick = () => el('filePick').click();
+el('filePick').onchange = e => { if (e.target.files[0]) useFile(e.target.files[0]); };
+el('bPlay').onclick = () => {
+  if (!audioEl) return;
+  if (audioEl.paused){ audioEl.play(); el('bPlay').textContent = 'Pausar'; }
+  else { audioEl.pause(); el('bPlay').textContent = 'Reproducir'; }
+};
+el('bRestart').onclick = () => { if (audioEl){ audioEl.currentTime = 0; audioEl.play(); el('bPlay').textContent = 'Pausar'; } };
+
+/* --- lectura de bandas --- */
+const band = { bass:0, mid:0, treble:0, rms:0 };
+let bassFast = 0, bassSlow = 0, lastBeat = 0, beatFlash = 0;
+
+function readAudio(){
+  if (!analyser){ band.bass = band.mid = band.treble = band.rms = 0; return false; }
+  analyser.getByteFrequencyData(freqData);
+  const nyquist = audioCtx.sampleRate / 2;
+  const perBin = nyquist / freqData.length;
+  const avg = (lo, hi) => {
+    const a = Math.max(1, Math.floor(lo / perBin));
+    const b = Math.min(freqData.length - 1, Math.ceil(hi / perBin));
+    let s = 0;
+    for (let i = a; i <= b; i++) s += freqData[i];
+    return s / (b - a + 1) / 255;
+  };
+  const k = cfg.sensitivity;
+  band.bass   = Math.min(1, avg(20, 150)    * k);
+  band.mid    = Math.min(1, avg(150, 2000)  * k * 1.35);
+  band.treble = Math.min(1, avg(2000, 9000) * k * 2.2);
+  band.rms    = Math.min(1, avg(20, 12000)  * k * 1.5);
+  return true;
+}
+
+function detectBeat(now){
+  bassFast += (band.bass - bassFast) * 0.55;
+  bassSlow += (band.bass - bassSlow) * 0.045;
+  const hit = bassFast > bassSlow * 1.32 && bassFast > 0.11 && (now - lastBeat) > 110;
+  if (hit) lastBeat = now;
+  return hit;
+}
+
+/* ========== 8. COLOR Y EMISORES ========== */
+function hsv(h, s, v){
+  h = ((h % 1) + 1) % 1;
+  const i = Math.floor(h * 6), f = h * 6 - i;
+  const p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  switch (i % 6){
+    case 0: return [v,t,p]; case 1: return [q,v,p]; case 2: return [p,v,t];
+    case 3: return [p,q,v]; case 4: return [t,p,v]; default: return [v,p,q];
+  }
+}
+
+const emitters = [
+  { x:0.32, y:0.42, px:0.32, py:0.42, sx:0.31, sy:0.21, ox:0.0 },
+  { x:0.66, y:0.58, px:0.66, py:0.58, sx:0.23, sy:0.29, ox:2.1 }
+];
+let hueBase = 0.58;
+
+function driftEmitters(t){
+  for (const e of emitters){
+    e.px = e.x; e.py = e.y;
+    e.x = 0.5 + Math.sin(t * e.sx + e.ox) * 0.30 + Math.sin(t * e.sx * 2.3 + e.ox) * 0.09;
+    e.y = 0.5 + Math.cos(t * e.sy + e.ox * 1.7) * 0.26 + Math.cos(t * e.sy * 1.9) * 0.08;
+  }
+}
+
+function emit(hasAudio, dt, t, beat){
+  const radius = cfg.splatSize * 0.0012;
+  driftEmitters(t);
+
+  if (!hasAudio){
+    // modo en reposo: corrientes suaves para que nunca quede quieto
+    if (Math.random() < 0.09){
+      const e = emitters[Math.random() < 0.5 ? 0 : 1];
+      const c = hsv(hueBase + Math.sin(t * 0.11) * 0.16, 0.85, 0.42);
+      splat(e.x, e.y, (e.x - e.px) * 900, (e.y - e.py) * 900, c, radius);
+    }
+    return;
+  }
+
+  hueBase += band.mid * cfg.hueDrift * dt * 0.9 + dt * 0.008;
+
+  // graves → empuje continuo desde los emisores que van a la deriva
+  if (band.bass > 0.05){
+    const push = band.bass * band.bass * cfg.force * 3400;
+    for (const e of emitters){
+      const dx = (e.x - e.px) * 700 + (Math.random() - 0.5) * push * 0.25;
+      const dy = (e.y - e.py) * 700 + (Math.random() - 0.5) * push * 0.25;
+      const c = hsv(hueBase + band.mid * 0.42, 0.9 - band.rms * 0.28, 0.22 + band.bass * 0.62);
+      splat(e.x, e.y, dx, dy, c, radius);
+    }
+  }
+
+  // golpe → salto a una posición nueva + mancha grande
+  if (beat){
+    beatFlash = 1;
+    const e = emitters[Math.random() < 0.5 ? 0 : 1];
+    e.ox += 1.9 + Math.random() * 2.4;
+    const ang = Math.random() * Math.PI * 2;
+    const mag = (0.5 + bassFast) * cfg.force * 5200;
+    const c = hsv(hueBase + 0.5 + band.treble * 0.3, 0.72, 0.5 + bassFast * 0.8);
+    splat(
+      0.18 + Math.random() * 0.64,
+      0.18 + Math.random() * 0.64,
+      Math.cos(ang) * mag, Math.sin(ang) * mag,
+      c, radius * (1.7 + bassFast * 2.2)
+    );
+  }
+
+  // agudos → chispas finas
+  if (band.treble > 0.34 && Math.random() < band.treble * 0.6){
+    const c = hsv(hueBase + 0.16, 0.35, band.treble * 0.85);
+    splat(Math.random(), Math.random(), (Math.random()-0.5)*1400, (Math.random()-0.5)*1400, c, radius * 0.35);
+  }
+}
+
+/* ========== 9. PUNTERO ========== */
+const ptr = { down:false, x:0, y:0, px:0, py:0 };
+canvas.addEventListener('pointerdown', e => {
+  ptr.down = true;
+  ptr.x = ptr.px = e.clientX / canvas.clientWidth;
+  ptr.y = ptr.py = 1 - e.clientY / canvas.clientHeight;
+  canvas.setPointerCapture(e.pointerId);
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+});
+canvas.addEventListener('pointermove', e => {
+  if (!ptr.down) return;
+  ptr.px = ptr.x; ptr.py = ptr.y;
+  ptr.x = e.clientX / canvas.clientWidth;
+  ptr.y = 1 - e.clientY / canvas.clientHeight;
+});
+addEventListener('pointerup', () => { ptr.down = false; });
+
+function pointerEmit(){
+  if (!ptr.down) return;
+  const dx = (ptr.x - ptr.px) * 6000, dy = (ptr.y - ptr.py) * 6000;
+  if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+  const c = hsv(hueBase + 0.33, 0.8, 0.55);
+  splat(ptr.x, ptr.y, dx, dy, c, cfg.splatSize * 0.0012);
+  ptr.px = ptr.x; ptr.py = ptr.y;
+}
+
+/* ========== 10. PANEL ========== */
+const faders = [
+  ['sSens','vSens','sensitivity', v => v.toFixed(2) + '×'],
+  ['sForce','vForce','force',     v => v.toFixed(2) + '×'],
+  ['sSize','vSize','splatSize',   v => v.toFixed(2)],
+  ['sCurl','vCurl','curl',        v => v.toFixed(0)],
+  ['sHue','vHue','hueDrift',      v => v.toFixed(2)],
+  ['sDiss','vDiss','dissipation', v => v.toFixed(2)],
+  ['sVisc','vVisc','viscosity',   v => v.toFixed(2)],
+  ['sSim','vSim','simRes',        v => v.toFixed(0) + ' px'],
+  ['sDye','vDye','dyeRes',        v => v.toFixed(0) + ' px']
+];
+
+function syncFaders(){
+  for (const [sid, vid, key, fmt] of faders){
+    el(sid).value = cfg[key];
+    el(vid).textContent = fmt(cfg[key]);
+  }
+}
+for (const [sid, vid, key, fmt] of faders){
+  el(sid).addEventListener('input', e => {
+    cfg[key] = parseFloat(e.target.value);
+    el(vid).textContent = fmt(cfg[key]);
+    if (key === 'simRes' || key === 'dyeRes') initFramebuffers();
+  });
+}
+syncFaders();
+
+el('bClear').onclick = clearAll;
+el('bReset').onclick = () => { Object.assign(cfg, BASE); syncFaders(); initFramebuffers(); };
+
+const consoleEl = el('console');
+el('head').onclick = () => {
+  consoleEl.classList.toggle('folded');
+  el('caret').textContent = consoleEl.classList.contains('folded') ? '▸' : '▾';
+};
+addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H'){
+    consoleEl.style.display = consoleEl.style.display === 'none' ? 'flex' : 'none';
+  }
+});
+
+const meterEls = {
+  bass:[el('mB'), el('nB')], mid:[el('mM'), el('nM')],
+  treble:[el('mT'), el('nT')], rms:[el('mR'), el('nR')]
+};
+let uiClock = 0, frames = 0, fpsClock = 0;
+
+function paintUI(dt, hasAudio){
+  uiClock += dt;
+  frames++; fpsClock += dt;
+  if (fpsClock >= 0.5){
+    el('rate').textContent = Math.round(frames / fpsClock) + ' fps';
+    frames = 0; fpsClock = 0;
+  }
+  if (uiClock < 0.05) return;
+  uiClock = 0;
+  for (const k in meterEls){
+    const v = hasAudio ? band[k] : 0;
+    meterEls[k][0].style.width = (v * 100).toFixed(1) + '%';
+    meterEls[k][1].textContent = Math.round(v * 100);
+  }
+  el('led').classList.toggle('hit', beatFlash > 0.35);
+}
+
+/* ========== 11. BUCLE ========== */
+resize();
+addEventListener('resize', resize);
+
+// arranque: un poco de tinta para que no abra en negro
+for (let i = 0; i < 9; i++){
+  const a = Math.random() * Math.PI * 2;
+  splat(
+    0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5,
+    Math.cos(a) * 3000, Math.sin(a) * 3000,
+    hsv(0.55 + Math.random() * 0.14, 0.85, 0.55),
+    BASE.splatSize * 0.0016
+  );
+}
+
+let last = performance.now(), clock = 0;
+
+function frame(now){
+  let dt = (now - last) / 1000;
+  last = now;
+  dt = Math.min(dt, 0.0166);
+  clock += dt;
+
+  resize();
+  const hasAudio = readAudio();
+  const beat = hasAudio ? detectBeat(now) : false;
+  beatFlash = Math.max(0, beatFlash - dt * 5);
+
+  emit(hasAudio, dt, clock, beat);
+  pointerEmit();
+
+  // agudos abren los filamentos; el nivel general decide cuánto dura la tinta
+  const curlAmt = cfg.curl * (0.42 + (hasAudio ? band.treble : 0.12) * 2.1);
+  const dissAmt = cfg.dissipation * (hasAudio ? (1.35 - band.rms * 0.85) : 1.0);
+
+  step(dt, curlAmt, dissAmt);
+  render();
+  paintUI(dt, hasAudio);
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
