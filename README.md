@@ -44,6 +44,7 @@ Se eligen desde el panel, arriba a la izquierda:
 | `H` | Mostrar u ocultar el panel |
 | `1` · `2` | Paleta Pavel · Tinta |
 | `3` · `4` | Modo orgánico · espectral |
+| `D` | Dinámica: subidas y drops |
 | `B` | Bloom |
 | `S` | Sunrays |
 | `↑` `↓` | Sensibilidad |
@@ -156,13 +157,34 @@ quedan a mano porque la música no da la información para resolverlas:
 
 Un tempo puesto con el tap sobrevive a que se corte la entrada de audio.
 
+## Subidas y drops
+
+El visualizador sigue la forma del tema, no solo el instante. El panel muestra
+en qué sección cree que está —**Normal**, **Bajón**, **Subida**, **Drop**— y
+cuánta tensión lleva acumulada.
+
+- En el **bajón** —cuando se va el bombo— afloja la inyección y sube la
+  disolución: el lienzo se vacía y queda respirando.
+- En la **subida** acumula: más vorticidad, menos disolución, la tinta se
+  queda y se enrosca.
+- En el **drop** suelta todo de una vez, con un empuje radial desde el centro.
+  Es casi todo empuje y poca tinta nueva: lo que se ve salir es lo que la
+  subida acumuló.
+
+El drop llega medio segundo tarde y es a propósito: un drop se define por lo
+que viene después —el bombo que vuelve y se queda— y no por el instante en que
+arranca. Sin esa espera, el cuerpo de una caja en un redoble dispara drops
+falsos en la mitad de la subida.
+
+Se apaga con `D` si preferís una respuesta pareja todo el tiempo.
+
 ## Ajustes
 
 El panel muestra el nivel de graves, medios, agudos y nivel general, más un LED
 que se enciende con cada golpe detectado y la lectura de tempo. Debajo hay cuatro grupos de controles:
 
 - **Cómo entra la música** — el selector de modo y el umbral del espectro.
-- **Reacción al audio** — sensibilidad, ganancia automática, respuesta (cuánto
+- **Reacción al audio** — sensibilidad, ganancia automática, dinámica, respuesta (cuánto
   suaviza el análisis: más bajo reacciona más rápido pero tiembla más), fuerza
   del golpe, tamaño de la mancha y filamentos.
 - **Color** — el selector de paleta y la velocidad a la que se mueve el color.

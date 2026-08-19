@@ -181,6 +181,23 @@
     margin-top:9px;font-size:9px;line-height:1.5;color:var(--ink-faint);
   }
 
+  /* Estado de la sección. El color del nombre es redundante con el texto a
+     propósito: en vivo se lee de reojo. */
+  .dina{margin-top:11px;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:10px}
+  .dina .est{
+    font-size:9px;letter-spacing:.2em;text-transform:uppercase;
+    color:var(--ink-dim);transition:color .2s;
+  }
+  .dina.bajon  .est{color:#8f9dff}
+  .dina.subida .est{color:#e8c46a}
+  .dina.drop   .est{color:var(--hot)}
+  .dina .ten{height:3px;background:rgba(255,255,255,.07);position:relative;overflow:hidden}
+  .dina .ten i{
+    position:absolute;inset:0 auto 0 0;width:0%;
+    background:#e8c46a;transition:width .06s linear;
+  }
+  .dina.drop .ten i{background:var(--hot);box-shadow:0 0 8px var(--hot)}
+
   /* ---- faders ---- */
   .fader{margin-bottom:12px}
   .fader:last-child{margin-bottom:0}
@@ -304,6 +321,10 @@
         <span class="grid" id="grid"><i class="uno"></i><i></i><i></i><i></i></span>
         <span class="frase" id="frase">Sin tempo enganchado</span>
       </div>
+      <div class="dina" id="dina" title="Sección detectada y tensión acumulada">
+        <span class="est" id="estado">Normal</span>
+        <span class="ten"><i id="mTen"></i></span>
+      </div>
     </div>
 
     <div class="group">
@@ -320,6 +341,7 @@
       <div class="glabel">Reacción al audio</div>
       <div class="fader"><div class="top"><span class="nm">Sensibilidad</span><span class="vl" id="vSens"></span></div><input type="range" id="sSens" min="0.2" max="4" step="0.05"></div>
       <div class="srcs one" style="margin-bottom:12px"><button class="src" id="bAuto">Ganancia automática</button></div>
+      <div class="srcs one" style="margin-bottom:12px"><button class="src" id="bDin">Dinámica: subidas y drops</button></div>
       <div class="fader"><div class="top"><span class="nm">Respuesta</span><span class="vl" id="vSmo"></span></div><input type="range" id="sSmo" min="0" max="0.95" step="0.01"></div>
       <div class="fader"><div class="top"><span class="nm">Fuerza del golpe</span><span class="vl" id="vForce"></span></div><input type="range" id="sForce" min="0" max="3" step="0.05"></div>
       <div class="fader"><div class="top"><span class="nm">Tamaño de la mancha</span><span class="vl" id="vSize"></span></div><input type="range" id="sSize" min="0.05" max="1" step="0.01"></div>
@@ -369,6 +391,7 @@
     <tr><td>H</td><td>Mostrar u ocultar el panel</td></tr>
     <tr><td>1 · 2</td><td>Paleta Pavel · Tinta</td></tr>
     <tr><td>3 · 4</td><td>Modo orgánico · espectral</td></tr>
+    <tr><td>D</td><td>Dinámica: subidas y drops</td></tr>
     <tr><td>B</td><td>Bloom</td></tr>
     <tr><td>S</td><td>Sunrays</td></tr>
     <tr><td>↑ ↓</td><td>Sensibilidad</td></tr>
@@ -416,7 +439,7 @@ const BASE = {
   sensitivity: 1.4, force: 1.0, hueDrift: 0.35, palette: 'pavel',
   bloom: true, bloomIntensity: 0.8, bloomThreshold: 0.6,
   sunrays: true, sunraysWeight: 1.0,
-  autoGain: false, smoothing: 0.72,
+  autoGain: false, smoothing: 0.72, dinamica: true,
   modo: 'organico',      // 'organico' | 'espectral': de dónde sale la inyección continua
   umbralEspectro: 1.2    // cuánto tiene que sobresalir una banda para entrar
 };
@@ -1802,6 +1825,231 @@ function seguirTempo(now, dt, hasAudio){
   return pulso;
 }
 
+
+/* --- dinámica: bajones, subidas y drops ---
+   Un tema de baile no es una textura pareja: se vacía, acumula tensión y
+   descarga. El motor hasta acá mide el instante —qué suena AHORA— y por eso
+   el visual reacciona igual en el compás 3 que en el drop.
+
+   Esto mide la forma en escala de decenas de segundos, con cuatro señales que
+   ya están: el nivel, los graves, el centroide y la densidad de ataques
+   agudos. Cada una tiene un seguidor rápido y uno lento, y lo que decide es
+   la RELACIÓN entre los dos: un umbral absoluto dependería del tema, del
+   volumen y de la mezcla, que es justo lo que no se puede fijar en vivo. */
+
+const din = {
+  estado: 'normal',      // 'normal' | 'bajon' | 'subida' | 'drop'
+  tension: 0,            // 0..1, lo que el visual acumula
+  descarga: 0,           // 0..1, el golpe del drop, decae rápido
+  estalla: false,        // el instante exacto del drop, para el estallido
+  enEstado: 0,           // segundos en el estado actual
+  edad: 0,               // audio escuchado; abajo de 3 s no se decide nada
+  nivel: 0, nivelLento: 0,
+  graves: 0, gravesLento: 0, gravesTecho: 0,
+  gravesPico: 0, gravesPiso: 0,
+
+  brillo: 0, brilloLento: 0,
+  ataques: 0, ataquesLento: 0
+};
+
+/* El seguidor lento es la REFERENCIA contra la que se compara todo, así que
+   tiene que ser más lento que las secciones que se quieren detectar. Con 7 s
+   alcanzaba a acomodarse dentro de un bajón de diez y la condición se apagaba
+   sola a la mitad. Las secciones de un tema de baile duran de 8 a 32 compases;
+   20 s las cubre sin llegar a promediar el tema entero.
+
+   Mientras calienta, el lento COPIA al rápido en vez de arrancar de cero: si
+   no, los primeros segundos parecen una subida gigante —todo crece desde 0—
+   y el visual dispara un drop apenas empieza la música. Medido: subida a los
+   3.1 s y drop a los 4.4 s con música pareja. */
+const TAU_RAPIDO = 0.35, TAU_LENTO = 20, CALENTAR = 8;
+/* La densidad de ataques necesita su propia ventana, más larga: con 0.35 s el
+   valor sube en el frame del golpe y se cae en el siguiente, así que la
+   condición de subida titila y nunca llega a sostenerse el segundo y medio
+   que se le pide. Un segundo y pico promedia un compás entero. */
+const TAU_ATAQUES = 1.2;
+
+/* Cuánto tiene que SOSTENERSE cada condición antes de mover el estado. Sin
+   esto, un compás vacío o un pico de hats bastan para disparar un drop. Los
+   contadores son de condición, no de estado: lo que importa es hace cuánto
+   que la música viene haciendo algo, no hace cuánto que lo dice el cartel. */
+const sost = { bajon: 0, subida: 0, conGraves: 0, sinSubir: 0, bombo: 0 };
+
+function seguirDinamica(now, dt, hasAudio){
+  if (!hasAudio){
+    din.estado = 'normal'; din.tension = 0; din.descarga = 0; din.edad = 0;
+    return;
+  }
+  din.edad += dt;
+  din.enEstado += dt;
+
+  const kr = Math.min(1, dt / TAU_RAPIDO), kl = Math.min(1, dt / TAU_LENTO);
+  // La densidad de ataques agudos es lo que delata un redoble: no importa
+  // cuánto SUENAN los hats sino cuántos ataques hay por segundo.
+  const ataqueAhora = ((golpes.hat ? 1 : 0) + (golpes.caja ? 1 : 0)) / dt;
+  // raw y no band: el clampeado a 1 aplasta justo las razones que se miden
+  // acá. Con la señal entrando fuerte, "el doble de graves" es 1.0 contra 1.0.
+  din.nivel   += (raw.rms - din.nivel) * kr;
+  din.graves  += (raw.bass - din.graves) * kr;
+  din.brillo  += (centroide - din.brillo) * kr;
+  din.ataques += (ataqueAhora - din.ataques) * Math.min(1, dt / TAU_ATAQUES);
+  if (din.edad < CALENTAR){
+    din.nivelLento = din.nivel; din.gravesLento = din.graves;
+    din.brilloLento = din.brillo; din.ataquesLento = din.ataques;
+  } else {
+    din.nivelLento   += (din.nivel - din.nivelLento) * kl;
+    din.gravesLento  += (din.graves - din.gravesLento) * kl;
+    din.brilloLento  += (din.brillo - din.brilloLento) * kl;
+    din.ataquesLento += (din.ataques - din.ataquesLento) * kl;
+  }
+
+  /* Que HAYA bombo no se mide por nivel de graves sino porque los graves
+     PEGUEN. Medido sobre el mismo arco: en un redoble de caja la banda de
+     graves queda en una alfombra pareja —pico 0.77 contra piso 0.74— y en el
+     drop hay impactos —pico 1.29 sobre un piso de 0.5—. El nivel medio de las
+     dos secciones es casi el mismo, así que cualquier umbral sobre el
+     promedio confunde una cosa con la otra, y de hecho lo hacía: disparaba el
+     drop en la mitad de la subida.
+
+     Un seguidor de picos (ataque instantáneo, caída en 0.25 s) contra uno de
+     mínimos (caída en 1.5 s) da esa diferencia directamente. */
+  if (raw.bass > din.gravesPico) din.gravesPico = raw.bass;
+  else din.gravesPico += (raw.bass - din.gravesPico) * Math.min(1, dt / 0.25);
+  if (raw.bass < din.gravesPiso) din.gravesPiso = raw.bass;
+  else din.gravesPiso += (raw.bass - din.gravesPiso) * Math.min(1, dt / 0.6);
+  const impacto = din.gravesPico - din.gravesPiso;
+
+  // Techo: cuánto pegaba el bombo cuando lo había. Sube al instante y baja en
+  // medio minuto, así que durante un bajón se acuerda de la sección anterior.
+  din.gravesTecho = Math.max(din.gravesPico, din.gravesTecho - dt * din.gravesTecho / 30);
+
+  /* Hacen falta las DOS condiciones, y cada una tapa un agujero de la otra:
+     el nivel sostenido descarta un redoble o un riser —ahí la banda de graves
+     está en cero salvo picos sueltos, mediana 0.00 contra 0.74 con bombo— y
+     los impactos descartan la alfombra pareja de un redoble denso, que sí
+     sube el nivel medio. Con una sola, medido, el drop se disparaba tres
+     veces en la subida. */
+  /* El impacto se mide RELATIVO al pico: "cuánto baja entre golpe y golpe".
+     Un cuatro por cuatro cae a la mitad o menos —medido, 0.6 a 0.8 del pico—
+     y una alfombra de redoble apenas se mueve, 0.37.
+
+     Se probó además exigir que los golpes cayeran EN la grilla de tempo, que
+     es la diferencia musical de fondo, y se descarta: el tempo se pierde en
+     el bajón —no hay onsets con qué medir— y vuelve mal, medido enganchando a
+     171 BPM después de un breakdown de 18 s. La condición fallaba justo
+     cuando hacía falta y sacaba el drop de verdad. */
+  const hayBombo = din.graves > din.gravesTecho * 0.45
+                && impacto > din.gravesPico * 0.45;
+
+  // Se vació el piso, pero sigue habiendo música: la condición de nivel deja
+  // afuera el silencio entre dos temas, que no es un bajón sino nada.
+  const sinGraves = !hayBombo && din.nivel > 0.05;
+
+  // Está subiendo: el filtro abre (centroide), los ataques se amontonan y el
+  // nivel no cae. Las tres juntas, porque cada una por su cuenta pasa todo
+  // el tiempo en cualquier tema.
+  /* Está subiendo. Las tres condiciones salen de medir las medianas de cada
+     sección en un arco completo (normal, bajón, subida, drop):
+
+                     Δbrillo   ataques×   nivel×
+       normal          0.00      1.00      1.00
+       bajón           0.16      0.24      1.10
+       subida          0.13      1.20      1.90
+       tras el drop   -0.11      1.17      0.75
+
+     La lectura que no era obvia: el BRILLO SUBE TAMBIÉN EN EL BAJÓN, y por
+     una razón mecánica —cuando se va el bombo, el centroide trepa solo
+     porque desaparecieron los graves—. Así que el brillo no separa un bajón
+     de una subida, y era la condición sobre la que estaba montado todo: el
+     estado saltaba a subida en la mitad del breakdown.
+
+     Lo que sí separa es el NIVEL contra su promedio de veinte segundos, 1.9
+     contra 1.1, y la densidad de ataques, que en un bajón se desploma a un
+     cuarto. El brillo queda como tercera condición con una vara baja: sirve
+     para descartar que crezca solo el peso, que no es una subida. */
+  const subiendo = din.nivel > din.nivelLento * 1.25
+                && din.ataques > din.ataquesLento * 0.8
+                && din.brillo > din.brilloLento + 0.02;
+
+  /* El drop es el bombo volviendo, y eso no se puede decidir en un frame: el
+     cuerpo de una caja aislada mete un pico tan grande como un bombo. Lo que
+     los separa es que el drop SIGUE. El acumulador con fuga sube mientras hay
+     impactos y baja a la mitad de velocidad cuando no, así que junta los
+     golpes seguidos de un cuatro por cuatro y no junta uno suelto.
+
+     0.6 s es el margen que hace falta: cuando una alfombra de redoble se
+     arma, el piso tarda medio segundo en alcanzarla y en ese rato parece un
+     bombo. Medido, ese transitorio dura 0.5 s. El precio es que el drop llega
+     0.6 s tarde —un pulso y medio a 128— y es el precio de que un drop se
+     defina por lo que viene DESPUÉS, no por el instante en que arranca. */
+  sost.bombo = Math.max(0, Math.min(1.2, sost.bombo + (hayBombo ? dt : -dt * 0.5)));
+  const vuelveElBombo = sost.bombo > 0.6;
+
+  // Acumuladores con fuga y no contadores que se reinician: las condiciones
+  // titilan de un frame al otro —la densidad de ataques sube en el golpe y
+  // baja en el silencio de al lado— y con reinicio duro no llegan nunca a
+  // sostenerse. Bajan a la mitad de velocidad de lo que suben.
+  const fuga = (v, cond) => Math.max(0, Math.min(6, v + (cond ? dt : -dt * 0.35)));
+  sost.bajon     = fuga(sost.bajon, sinGraves);
+  sost.subida    = fuga(sost.subida, subiendo);
+  sost.conGraves = fuga(sost.conGraves, !sinGraves);
+  sost.sinSubir  = fuga(sost.sinSubir, !subiendo);
+
+  if (din.edad < CALENTAR) return;
+
+  const cambiar = e => {
+    if (din.estado === e) return;
+    din.estado = e; din.enEstado = 0;
+    // Los acumuladores vuelven a cero: miden hace cuánto la música sostiene
+    // algo DESDE que estamos en este estado. Sin esto, el contador de "hay
+    // graves" llega saturado desde la sección anterior y saca del bajón en el
+    // mismo frame en que entró.
+    sost.bajon = sost.subida = sost.conGraves = sost.sinSubir = sost.bombo = 0;
+    if (e === 'drop') din.estalla = true;      // la consume emit(), una sola vez
+  };
+
+  switch (din.estado){
+    case 'normal':
+      if (sost.bajon > 1.2) cambiar('bajon');
+      else if (sost.subida > 1.5) cambiar('subida');
+      break;
+
+    case 'bajon':
+      // El drop pide dos segundos de bajón: si no, cada bombo que asoma en un
+      // break corto lo dispara.
+      if (vuelveElBombo && din.enEstado > 2.0) cambiar('drop');
+      else if (sost.subida > 1.5) cambiar('subida');
+      else if (sost.conGraves > 2.0) cambiar('normal');
+      break;
+
+    case 'subida':
+      if (vuelveElBombo && din.enEstado > 0.8) cambiar('drop');
+      // Subida fallida: la condición se cayó y no llegó ningún drop.
+      else if (sost.sinSubir > 3.0) cambiar('normal');
+      break;
+
+    case 'drop':
+      if (din.enEstado > 2.5) cambiar('normal');
+      break;
+  }
+
+  /* La tensión sube mientras acumula y se DESCARGA de golpe. Es lo único que
+     mira el visual; el resto es diagnóstico. */
+  if (din.estado === 'subida'){
+    din.tension = Math.min(1, din.tension + dt / 9);
+  } else if (din.estado === 'drop'){
+    // El drop devuelve lo que se acumuló: una subida larga pega más fuerte
+    // que un break de dos compases, con un piso para que siempre se note.
+    if (din.descarga === 0) din.descarga = Math.max(0.45, din.tension);
+    din.tension += (0 - din.tension) * Math.min(1, dt / 0.35);
+  } else if (din.estado === 'bajon'){
+    din.tension += (0.18 - din.tension) * Math.min(1, dt / 4);
+  } else {
+    din.tension += (0 - din.tension) * Math.min(1, dt / 3);
+  }
+  if (din.estado !== 'drop') din.descarga += (0 - din.descarga) * Math.min(1, dt / 0.7);
+}
+
 /* ========== 8. COLOR Y EMISORES ========== */
 function hsv(h, s, v){
   h = ((h % 1) + 1) % 1;
@@ -1819,6 +2067,8 @@ function hsv(h, s, v){
    subir el brillo acá no da más color, da un núcleo quemado a blanco.
    0.15 es la escala de generateColor() de Pavel. */
 const DYE_SCALE = 0.15;
+// Empuje sin tinta: el splat escribe velocidad igual, y el color 0 no suma.
+const NEGRO = [0, 0, 0];
 
 // Modo 'pavel': un color por vez que se renueva en el tiempo, no uno nuevo
 // por splat. Sin esto el color parpadea a 60 Hz y se ve como ruido.
@@ -1895,7 +2145,7 @@ const MAX_CHORROS = 6;
    puré: 24 chorros de colores contiguos se mezclan a gris en dos segundos y
    el fluido no distingue nada. Un pico es una parcial o una nota; el resto
    es la falda del filtro de esa misma nota. */
-function emitirEspectro(dt, t, radius){
+function emitirEspectro(dt, t, radius, dinMul){
   let media = 0;
   for (let b = 0; b < NBANDAS; b++) media += bandas[b];
   media /= NBANDAS;
@@ -1947,7 +2197,7 @@ function emitirEspectro(dt, t, radius){
 
     // Empuje radial hacia afuera: el anillo escupe, no revuelve. Lo que
     // revuelve es la vorticidad, que ya viene de los agudos.
-    const mag = e * cfg.force * 2600;
+    const mag = e * cfg.force * 2600 * dinMul;
     const c = dyeColor(u, 0.45 + e * 2.2);
     splat(x, y, dx * mag, dy * mag, c, radius * (0.45 + e * 0.9));
   }
@@ -1970,14 +2220,46 @@ function emit(hasAudio, dt, t, beat){
 
   hueBase += band.mid * cfg.hueDrift * dt * 0.9 + dt * 0.008;
 
+  /* La dinámica no cambia QUÉ se inyecta, cambia cuánto. En la subida empuja
+     de más y la tinta se acumula; en el bajón afloja y el lienzo respira. */
+  const dinMul = !cfg.dinamica ? 1
+    : 1 + din.tension * 0.45 + din.descarga * 1.6 - (din.estado === 'bajon' ? 0.35 : 0);
+
+  /* El estallido del drop: lo que se acumuló durante la subida sale para
+     afuera de una vez. Es un gesto distinto al del golpe —que cae en un punto
+     al azar— porque un drop no es un golpe más fuerte, es un cambio de
+     sección.
+
+     Casi todo el estallido es EMPUJE y no tinta. Doce manchas grandes con
+     ganancia de golpe queman el lienzo a blanco: la tinta se inyecta oscura a
+     propósito y es el bloom el que da el brillo, así que agregar tinta de más
+     no da un drop más grande, da una pantalla velada. Tirar la tinta que ya
+     está es literalmente liberar lo que la subida acumuló. */
+  if (din.estalla){
+    din.estalla = false;
+    const aspecto = canvas.height / canvas.width;
+    const n = 10;
+    for (let i = 0; i < n; i++){
+      const a = (i / n) * TAU + Math.random() * 0.35;
+      const r = 0.16 + Math.random() * 0.16;
+      const mag = (0.6 + din.descarga) * cfg.force * 6200;
+      const x = 0.5 + Math.cos(a) * r * aspecto, y = 0.5 + Math.sin(a) * r;
+      // Una de cada tres además pinta; el resto es solo empuje.
+      const c = i % 3 === 0
+        ? dyeColor(0.8 + Math.random() * 0.2, 0.9 + din.descarga * 0.8, true)
+        : NEGRO;
+      splat(x, y, Math.cos(a) * mag, Math.sin(a) * mag, c, radius * (0.8 + din.descarga * 0.4));
+    }
+  }
+
   // La inyección CONTINUA es lo que cambia entre modos. La percusión —golpe,
   // caja, hats— es la misma en los dos: es el esqueleto rítmico, no el color
   // del tema, y apagarla en un modo dejaría la mitad de la música afuera.
-  if (cfg.modo === 'espectral') emitirEspectro(dt, t, radius);
+  if (cfg.modo === 'espectral') emitirEspectro(dt, t, radius, dinMul);
 
   // graves → empuje continuo desde los emisores que van a la deriva
   else if (band.bass > 0.05){
-    const push = band.bass * band.bass * cfg.force * 3400;
+    const push = band.bass * band.bass * cfg.force * 3400 * dinMul;
     for (const e of emitters){
       const dx = (e.x - e.px) * 700 + (Math.random() - 0.5) * push * 0.25;
       const dy = (e.y - e.py) * 700 + (Math.random() - 0.5) * push * 0.25;
@@ -2074,7 +2356,7 @@ const faders = [
 ];
 
 // Interruptores on/off. Comparten el estilo de los botones de fuente.
-const toggles = [['bBloom','bloom'], ['bSun','sunrays'], ['bAuto','autoGain']];
+const toggles = [['bBloom','bloom'], ['bSun','sunrays'], ['bAuto','autoGain'], ['bDin','dinamica']];
 const palettes = [['bPalPavel','pavel'], ['bPalTinta','tinta']];
 const modos = [['bModOrg','organico'], ['bModEsp','espectral']];
 const NOTA_MODO = {
@@ -2216,6 +2498,7 @@ const ATAJOS = {
   2: () => { pulsar('bPalTinta'); toast('Paleta', 'TINTA'); },
   3: () => { pulsar('bModOrg'); toast('Modo', 'ORGÁNICO'); },
   4: () => { pulsar('bModEsp'); toast('Modo', 'ESPECTRAL'); },
+  d: () => { pulsar('bDin'); toast('Dinámica', cfg.dinamica ? 'ON' : 'OFF'); },
   t: () => { const b = tapTempo(performance.now()); toast('Tap', b ? b.toFixed(0) + ' BPM' : '…'); },
   a: () => { tempoAutomatico(); toast('Tempo automático'); },
   ' ': () => toast(marcarUno(performance.now()) ? 'Marcado el 1' : 'Sin tempo enganchado'),
@@ -2289,6 +2572,15 @@ function pintarTempo(){
       + 'Compás ' + (reloj.compas + 1) + ' · pulso ' + (reloj.pulso + 1);
 }
 
+const NOMBRE_ESTADO = { normal:'Normal', bajon:'Bajón', subida:'Subida', drop:'Drop' };
+
+function pintarDinamica(){
+  el('dina').className = 'dina ' + (cfg.dinamica ? din.estado : 'normal');
+  el('estado').textContent = cfg.dinamica ? NOMBRE_ESTADO[din.estado] : 'Dinámica apagada';
+  const v = cfg.dinamica ? Math.max(din.tension, din.descarga) : 0;
+  el('mTen').style.width = (v * 100).toFixed(0) + '%';
+}
+
 let uiClock = 0, frames = 0, fpsClock = 0;
 
 // Ventana deslizante del peor frame. El promedio esconde justo lo que
@@ -2331,6 +2623,7 @@ function paintUI(dt, hasAudio){
   }
   el('led').classList.toggle('hit', beatFlash > 0.35);
   pintarTempo();
+  pintarDinamica();
   pintarEspectro(hasAudio);
 }
 
@@ -2363,6 +2656,7 @@ function frame(now){
   if (hasAudio) autoGain(dt);
   const beat = hasAudio ? detectBeat(now) : false;
   seguirTempo(now, dt, hasAudio);
+  seguirDinamica(now, dt, hasAudio);
   beatFlash = Math.max(0, beatFlash - dt * 5);
 
   emit(hasAudio, dt, clock, beat);
@@ -2371,8 +2665,16 @@ function frame(now){
   // Los agudos abren los filamentos y el nivel general decide cuánto dura la
   // tinta. El 0.85 está elegido para que en reposo (treble = 0.12) el curl dé
   // exactamente cfg.curl, el valor fijo que usa Pavel.
-  const curlAmt = cfg.curl * (0.85 + (hasAudio ? band.treble : 0.12) * 1.25);
-  const dissAmt = cfg.dissipation * (hasAudio ? (1.35 - band.rms * 0.85) : 1.0);
+  // La tensión enrosca —más vorticidad, menos disolución, la tinta se queda—
+  // y el bajón hace lo contrario: el lienzo se vacía y queda respirando.
+  const tens = cfg.dinamica ? din.tension : 0;
+  const desc = cfg.dinamica ? din.descarga : 0;
+  const vacia = cfg.dinamica && din.estado === 'bajon' ? 0.3 : 0;
+
+  const curlAmt = cfg.curl * (0.85 + (hasAudio ? band.treble : 0.12) * 1.25)
+                * (1 + tens * 1.1 + desc * 0.7);
+  const dissAmt = cfg.dissipation * (hasAudio ? (1.35 - band.rms * 0.85) : 1.0)
+                * (1 - tens * 0.3 + vacia);
 
   step(dt, curlAmt, dissAmt);
   render();
