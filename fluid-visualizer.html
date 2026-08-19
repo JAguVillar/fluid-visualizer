@@ -1009,6 +1009,10 @@ function clearAll(){
    colgaba de ctx.destination y esa conexión no se soltaba nunca, así que
    después de reproducir un archivo el micrófono quedaba ruteado a la
    salida: realimentación. */
+// 2048 en el rápido (≈43 ms) es un compromiso: con 1024 el bin mide 46.9 Hz
+// y la banda del bombo (30–100 Hz) quedaba en un solo bin, demasiado frágil.
+const FFT_RAPIDO = 2048, FFT_FINO = 4096;
+
 let audioCtx = null, entrada = null, mediaStream = null;
 
 // Dos analizadores porque las necesidades son opuestas: los onsets quieren
@@ -1039,11 +1043,11 @@ function ensureCtx(){
     entrada = audioCtx.createGain();
 
     anRapido = audioCtx.createAnalyser();
-    anRapido.fftSize = 1024;              // ≈21 ms: buena resolución temporal
+    anRapido.fftSize = FFT_RAPIDO;
     anRapido.smoothingTimeConstant = 0;   // suavizar acá destruiría los ataques
 
     anFino = audioCtx.createAnalyser();
-    anFino.fftSize = 4096;                // ≈85 ms: buena resolución en frecuencia
+    anFino.fftSize = FFT_FINO;
     anFino.smoothingTimeConstant = cfg.smoothing;
 
     entrada.connect(anRapido);
@@ -1255,8 +1259,9 @@ const band = { bass:0, mid:0, treble:0, rms:0 };
 const raw  = { bass:0, mid:0, treble:0, rms:0 };   // sin clampear, para ver saturación
 const peak = { bass:0, mid:0, treble:0, rms:0 };   // retención de pico
 const flujo = { grave:0, medio:0, agudo:0, total:0 };
+const nivel = { grave:0, medio:0, agudo:0 };   // nivel coincidente con el flujo
 let centroide = 0;                                  // 0..1 en escala log
-let bassFast = 0, bassSlow = 0, lastBeat = 0, beatFlash = 0;
+let lastBeat = 0, beatFlash = 0;
 
 // Flujo espectral: suma de los aumentos de energía por bin, rectificada a
 // media onda. Mide CAMBIO, no nivel — un tono sostenido da flujo ~0 y su
@@ -1265,15 +1270,28 @@ function calcFlujo(){
   anRapido.getFloatFrequencyData(dbRapido);
   const bins = dbRapido.length, nyq = audioCtx.sampleRate / 2;
   const idx = f => Math.max(1, Math.min(bins - 1, Math.round(f / nyq * bins)));
-  const gA = idx(30),   gB = idx(150);      // bombo
-  const mA = idx(200),  mB = idx(1500);     // caja y palmas
-  const aA = idx(4000), aB = idx(12000);    // hi-hats
+  // Los rangos se eligen donde cada instrumento DOMINA, no donde vive. Un
+  // transitorio percusivo es de banda ancha, así que bandas contiguas se
+  // llenan de diafonía: con la caja en 200-1500 Hz caía justo encima de los
+  // armónicos del bombo y disparaba con cada uno.
+  const gA = idx(30),   gB = idx(100);      // bombo: bajo el cuerpo de todo lo demás
+  const mA = idx(1200), mB = idx(4500);     // caja y palmas: arriba de los armónicos del bombo
+  const aA = idx(7000), aB = idx(14000);    // hi-hats
 
   let g = 0, m = 0, a = 0, tot = 0;
+  let ng = 0, nm = 0, na = 0;
   for (let i = 1; i < bins; i++){
     const v = dbRapido[i] > DB_PISO ? dbRapido[i] : DB_PISO;   // -Infinity en silencio
     const d = v - dbPrevio[i];
     dbPrevio[i] = v;
+
+    // El NIVEL sale del analizador rápido, no del fino: hay que medirlo en el
+    // mismo instante que el flujo. El fino tiene ventana de 85 ms y suavizado,
+    // así que en el frame del transitorio todavía no subió.
+    if      (i >= gA && i < gB) ng += normDb(v);
+    else if (i >= mA && i < mB) nm += normDb(v);
+    else if (i >= aA && i < aB) na += normDb(v);
+
     if (d <= 0) continue;
     tot += d;
     if (i >= gA && i < gB) g += d;
@@ -1285,6 +1303,9 @@ function calcFlujo(){
   flujo.medio = m / (mB - mA);
   flujo.agudo = a / (aB - aA);
   flujo.total = tot / bins;
+  nivel.grave = ng / (gB - gA);
+  nivel.medio = nm / (mB - mA);
+  nivel.agudo = na / (aB - aA);
 }
 
 function calcBandas(){
@@ -1353,16 +1374,83 @@ function autoGain(dt){
   el('vSens').textContent = cfg.sensitivity.toFixed(2) + '×';
 }
 
+/* --- detección de onsets por banda ---
+   Un umbral fijo no sirve: el flujo absoluto depende del nivel, del tema y
+   de la mezcla. Se compara contra la MEDIANA móvil reciente, no contra la
+   media, porque los picos que se quieren detectar inflan la media y suben
+   el umbral justo cuando no conviene. */
+const golpes = { kick:false, caja:false, hat:false };
+
+function crearDetector(refractario, factor, piso){
+  return { hist: new Float32Array(40), idx:0, ultimo:-9999, armado:true,
+           refractario, factor, piso, fuerza:0 };
+}
+
+// Refractarios según lo que puede tocar cada instrumento: el bombo no va más
+// rápido que semicorcheas a 130 BPM, los hats sí. Factores y pisos calibrados
+// con batería sintética a 128 BPM, exigiendo que funcionen en un rango de
+// ganancia de 20x (ver docs/CONTEXT.md §5).
+const detKick = crearDetector(110, 2.5, 0.6);
+const detCaja = crearDetector(90,  1.8, 4.0);
+const detHat  = crearDetector(50,  2.5, 0.1);
+
+/* El flujo decide CUÁNDO y la energía decide CUÁN FUERTE.
+   Son dos preguntas distintas y el flujo solo contesta bien la primera:
+   como está en dominio dB y entre golpes hay silencio, el flujo vale
+   aproximadamente (pico_dB − piso), así que entre un golpe a velocidad 1.0 y
+   otro a 0.15 hay 16 dB sobre un span de 70 — apenas un 20 % de rango
+   dinámico. La energía de la banda, en cambio, sigue la amplitud directo. */
+function detectarOnset(d, valor, energia, ahora){
+  d.hist[d.idx] = valor;
+  d.idx = (d.idx + 1) % d.hist.length;
+
+  const orden = Array.prototype.slice.call(d.hist).sort((a, b) => a - b);
+  const mediana = orden[orden.length >> 1];
+  const umbral = mediana * d.factor + d.piso;
+
+  // Rearme: después de disparar hay que volver a caer por debajo del umbral
+  // antes de poder disparar otra vez. Sin esto, un golpe cuyo flujo se
+  // sostiene —el barrido de altura de un bombo mueve el pico entre bins
+  // durante decenas de ms— redispara cada vez que vence el refractario.
+  if (!d.armado){
+    if (valor < umbral * 0.6) d.armado = true;
+    return false;
+  }
+
+  if (valor > umbral && (ahora - d.ultimo) > d.refractario){
+    d.ultimo = ahora;
+    d.armado = false;
+    // Aproximada, no exacta: medida contra golpes de velocidad conocida da
+    // 0.68 de media en los fuertes contra 0.57 en los flojos, pero con
+    // dispersión alta golpe a golpe. Alcanza para que el visual varíe; no
+    // sirve para inferir la dinámica real de la ejecución.
+    d.fuerza = Math.min(1, Math.max(0, energia));
+    return true;
+  }
+  return false;
+}
+
+function detectarGolpes(now){
+  // La falda del filtro de un hi-hat llega a la banda de la caja, así que sin
+  // discriminar la caja dispara con cada hat. Medido sobre instrumentos
+  // aislados: una caja tiene medio y agudo parejos (razón ~1.05), un hat
+  // tiene el doble arriba (~0.50). Se resta el agudo en vez de filtrar la
+  // salida, para no consumirle el rearme al detector en cada hat.
+  const senalCaja = Math.max(0, flujo.medio - flujo.agudo * 0.6);
+
+  golpes.caja = detectarOnset(detCaja, senalCaja,   nivel.medio, now);
+  golpes.hat  = detectarOnset(detHat,  flujo.agudo, nivel.agudo, now);
+  return        detectarOnset(detKick, flujo.grave, nivel.grave, now);
+}
+
+/* El detector de energía (bassFast contra bassSlow) se retiró: medido contra
+   batería sintética disparaba 140 veces falsas en 8 s, prácticamente en cada
+   frame, y solo parecía funcionar porque el refractario de 110 ms enmascaraba
+   el ruido. El de flujo espectral da 18 de 18 sin un solo falso. */
 function detectBeat(now){
-  // Sobre raw.bass, NO sobre band.bass. band está clampeado a 1, así que con
-  // señal caliente los dos seguidores convergen a 1.0, la condición pasa a
-  // ser 1.0 > 1.32 y el detector no vuelve a disparar nunca. Se degrada mucho
-  // antes de saturar del todo: graves entre 0.8 y 1.6 dan, clampeados, una
-  // razón de 1.25 que ya no llega al umbral.
-  bassFast += (raw.bass - bassFast) * 0.55;
-  bassSlow += (raw.bass - bassSlow) * 0.045;
-  const hit = bassFast > bassSlow * 1.32 && bassFast > 0.11 && (now - lastBeat) > 110;
+  const hit = detectarGolpes(now) && (now - lastBeat) > 110;
   if (hit) lastBeat = now;
+  golpes.kick = hit;
   return hit;
 }
 
@@ -1462,21 +1550,38 @@ function emit(hasAudio, dt, t, beat){
     const e = emitters[Math.random() < 0.5 ? 0 : 1];
     e.ox += 1.9 + Math.random() * 2.4;
     const ang = Math.random() * Math.PI * 2;
-    const mag = (0.5 + bassFast) * cfg.force * 5200;
+    const mag = (0.5 + detKick.fuerza) * cfg.force * 5200;
     // El golpe pide color nuevo, como el multipleSplats de Pavel.
-    const c = dyeColor(0.75 + band.treble * 0.25, 2 + bassFast * 4, true);
+    const c = dyeColor(0.75 + band.treble * 0.25, 2 + detKick.fuerza * 4, true);
     splat(
       0.18 + Math.random() * 0.64,
       0.18 + Math.random() * 0.64,
       Math.cos(ang) * mag, Math.sin(ang) * mag,
-      c, radius * (1.7 + bassFast * 2.2)
+      c, radius * (1.7 + detKick.fuerza * 2.2)
     );
   }
 
-  // agudos → chispas finas
-  if (band.treble > 0.34 && Math.random() < band.treble * 0.6){
-    const c = dyeColor(0.5, band.treble * 1.5);
-    splat(Math.random(), Math.random(), (Math.random()-0.5)*1400, (Math.random()-0.5)*1400, c, radius * 0.35);
+  // caja y palmas → cizalla lateral. El bombo empuja radialmente desde los
+  // emisores, así que un gesto horizontal hace que el backbeat se LEA como
+  // algo distinto en vez de sumarse al mismo movimiento.
+  if (golpes.caja){
+    const y = 0.30 + Math.random() * 0.40;
+    const mag = (0.45 + detCaja.fuerza) * cfg.force * 2600;
+    const c = dyeColor(0.55, 1.3 + detCaja.fuerza * 1.4, true);
+    splat(0.30, y,  mag, 0, c, radius * 0.9);
+    splat(0.70, y, -mag, 0, c, radius * 0.9);
+  }
+
+  // hi-hats → chispas finas, ahora por ATAQUE real y no por nivel de agudos.
+  // Con umbral de nivel, un tema con mucho brillo sostenido chispeaba todo
+  // el tiempo y el patrón de hats no se distinguía.
+  if (golpes.hat){
+    const n = 1 + Math.round(detHat.fuerza * 2);
+    for (let i = 0; i < n; i++){
+      const c = dyeColor(0.5, 0.8 + detHat.fuerza * 1.2);
+      splat(Math.random(), Math.random(),
+            (Math.random()-0.5) * 1400, (Math.random()-0.5) * 1400, c, radius * 0.35);
+    }
   }
 }
 
