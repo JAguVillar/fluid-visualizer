@@ -987,7 +987,14 @@ function setStatus(text, kind){
 }
 
 function ensureCtx(){
-  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (!audioCtx){
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    // El contexto puede quedar suspendido solo (cambio de dispositivo de
+    // salida, ahorro de energía). Sin esto el análisis se congela callado.
+    audioCtx.onstatechange = () => {
+      if (audioCtx.state === 'suspended' && currentSource) audioCtx.resume();
+    };
+  }
   if (audioCtx.state === 'suspended') audioCtx.resume();
   if (!analyser){
     analyser = audioCtx.createAnalyser();
@@ -1033,6 +1040,36 @@ async function refreshDevices(){
   if (previo && inputs.some(d => d.deviceId === previo)) sel.value = previo;
 }
 
+/* --- supervivencia de la fuente ---
+   Si la interfaz se desconecta o el driver se cae, el stream muere sin avisar
+   y el visualizador se queda en modo reposo, callado. En vivo eso parece que
+   se colgó. */
+let reintentos = 0, reintentoTimer = 0;
+const MAX_REINTENTOS = 8;
+
+function vigilarStream(stream){
+  for (const t of stream.getAudioTracks()){
+    t.addEventListener('ended', () => {
+      if (currentSource !== 'mic') return;
+      setStatus('Se cortó la entrada de audio. Reintentando…', 'err');
+      programarReintento();
+    });
+  }
+}
+
+function programarReintento(){
+  clearTimeout(reintentoTimer);
+  if (reintentos >= MAX_REINTENTOS){
+    setStatus('La entrada no volvió. Elegí una fuente a mano.', 'err');
+    return;
+  }
+  // Backoff: 0.5 s, 1, 2, 4… hasta 8 s. Un reintento apretado contra un
+  // dispositivo que ya no está solo dispara errores en bucle.
+  const espera = Math.min(8000, 500 * Math.pow(2, reintentos));
+  reintentos++;
+  reintentoTimer = setTimeout(() => { if (currentSource === 'mic') useMic(); }, espera);
+}
+
 async function useMic(){
   teardown();
   try{
@@ -1047,6 +1084,8 @@ async function useMic(){
     micSrcNode = ctx.createMediaStreamSource(mediaStream);
     micSrcNode.connect(analyser);
     currentSource = 'mic';
+    reintentos = 0;
+    vigilarStream(mediaStream);
     el('bMic').classList.add('on');
 
     // Con el permiso ya concedido, ahora sí vienen los nombres reales.
@@ -1056,7 +1095,12 @@ async function useMic(){
     if (usado) el('devSel').value = usado;
     setStatus('Escuchando: ' + (track ? track.label : 'entrada de audio'), 'live');
   }catch(err){
-    setStatus('No se pudo abrir la entrada: ' + err.name + '. Revisá el permiso del sitio.', 'err');
+    if (reintentos > 0){
+      setStatus('La entrada no volvió (' + err.name + '). Reintento ' + reintentos + '/' + MAX_REINTENTOS + '…', 'err');
+      programarReintento();
+    } else {
+      setStatus('No se pudo abrir la entrada: ' + err.name + '. Revisá el permiso del sitio.', 'err');
+    }
   }
 }
 
@@ -1405,6 +1449,32 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 // Un puntero flotando sobre lo proyectado se nota mucho.
+/* --- Wake Lock ---
+   Sin esto Windows puede apagar la pantalla en medio del set, porque nadie
+   toca el teclado durante temas enteros. El lock se libera solo cuando la
+   pestaña se oculta y NO vuelve por su cuenta, de ahí el visibilitychange. */
+let wakeLock = null;
+
+async function pedirWakeLock(){
+  if (!navigator.wakeLock) return;
+  try{
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  }catch(e){ wakeLock = null; }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !wakeLock) pedirWakeLock();
+});
+
+// El lock se puede soltar por causas que no disparan visibilitychange, y ahí
+// no se re-pediría nunca. Para tres horas de set conviene el vigilante.
+setInterval(() => {
+  if (!wakeLock && document.visibilityState === 'visible') pedirWakeLock();
+}, 30000);
+
+pedirWakeLock();
+
 let idleTimer = 0;
 function pokeCursor(){
   document.body.classList.remove('idle');
