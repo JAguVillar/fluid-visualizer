@@ -8,6 +8,8 @@ Documento de traspaso para un agente que continúe el trabajo. Describe **qué e
 
 Visualizador de audio en tiempo real que corre una simulación de fluidos incompresibles (Navier–Stokes, método de Jos Stam / *Stable Fluids*) en la GPU vía WebGL2. La música inyecta fuerza y tinta en el fluido.
 
+Está basado en [WebGL-Fluid-Simulation de Pavel Dobryakov](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation) y comparte su simulación, sus defaults de fluido y su pipeline de post-procesado. Lo propio es la capa de audio y el mapeo artístico.
+
 Referencia visual buscada: fotografía macro de tinta en agua, azul/rojo sobre negro, con filamentos finos y saturación alta.
 
 **Entregable actual:** `fluid-visualizer.html` — un solo archivo, sin build, sin dependencias, sin red. Se abre con doble clic.
@@ -39,7 +41,7 @@ El HTML está dividido en bloques comentados y numerados. Buscá el comentario p
 /* ========== 5. BÚFERES DE SIMULACIÓN ========== */  initFramebuffers, dims, resize
 /* ========== 6. PASOS DE LA SIMULACIÓN ========== */ splat, step, render, clearAll
 /* ========== 7. AUDIO ========== */             fuentes, AnalyserNode, bandas, detección de golpe
-/* ========== 8. COLOR Y EMISORES ========== */  hsv, emitters, emit  ← el mapeo artístico vive acá
+/* ========== 8. COLOR Y EMISORES ========== */  paletas, dyeColor, emitters, emit  ← el mapeo artístico vive acá
 /* ========== 9. PUNTERO ========== */           interacción con mouse/touch
 /* ========== 10. PANEL ========== */            faders, medidores, plegado
 /* ========== 11. BUCLE ========== */            requestAnimationFrame
@@ -60,6 +62,10 @@ Todas son *ping-pong* (par lectura/escritura con `swap()`) salvo `divergence` y 
 | `pressure` | R16F | `cfg.simRes` | presión, resuelta por Jacobi |
 | `divergence` | R16F | `cfg.simRes` | divergencia del campo de velocidad |
 | `curlTex` | R16F | `cfg.simRes` | vorticidad escalar |
+| `bloomTex` | RGBA16F | 256 | resultado del bloom, se suma en el display |
+| `bloomChain[]` | RGBA16F | 128, 64, 32… | 7 niveles, cada uno la mitad del anterior |
+| `sunraysTex` | R16F | 196 | máscara de rayos, multiplica tinta y bloom |
+| `sunraysTemp` | R16F | 196 | scratch del desenfoque separable |
 
 ### Orden de los pasos (función `step()`)
 
@@ -74,6 +80,17 @@ El orden **no es negociable** — es el que garantiza que el campo quede libre d
 7. **advect** (velocidad) → autoadvección con disipación = `cfg.viscosity`
 8. **advect** (tinta) → arrastra el color con disipación = `dissAmt`
 
+### El pipeline de render (función `render()`)
+
+Portado del `render()` de Pavel. Corre después de `step()`:
+
+1. **applyBloom** → prefiltro con umbral y rodilla suave, bajada por los 7 niveles de `bloomChain`, subida en aditivo, y un pase final escalado por `cfg.bloomIntensity`.
+2. **applySunrays** → máscara que guarda en alpha el *inverso* del brillo (la tinta ocluye la luz), y una marcha radial de 16 taps desde el centro.
+3. **blurPass** → una iteración de desenfoque separable sobre los rayos.
+4. **display** → sombreado difuso, `c *= sunrays`, dithering, `linearToGamma(bloom)` y suma.
+
+**Esto es lo que da el color del demo, no la paleta.** Sin bloom la misma tinta se ve apagada, y subir el brillo para compensar solo quema el núcleo a blanco.
+
 ### Detalles que rompen si se tocan mal
 
 - El uniform `texelSize` del programa de advección debe ser **siempre el de velocity**, incluso cuando se advecta la tinta. La velocidad está expresada en unidades de grilla de simulación por segundo. Usar el texel de dye ahí produce un desplazamiento con la escala equivocada.
@@ -81,7 +98,9 @@ El orden **no es negociable** — es el que garantiza que el campo quede libre d
 - `splat()` escribe en **velocity y dye en dos pasadas**, reutilizando el mismo programa y cambiando el uniform `color`. En la pasada de velocidad, `color.xy` transporta `(dx, dy)`.
 - El `radius` del splat se compara contra coordenadas UV con `p.x *= aspect`. Por eso los valores útiles son del orden de `1e-3`; la conversión es `cfg.splatSize * 0.0012`.
 - `initFramebuffers()` **descarta el contenido**. Se llama en resize y al mover los faders de resolución. Cambiar la resolución limpia la pantalla — es esperado.
-- Los framebuffers viejos no se liberan con `deleteTexture`/`deleteFramebuffer`. Con muchos cambios de resolución seguidos se acumula memoria GPU hasta que el GC del navegador la recoge. **Deuda técnica conocida** — ver sección 8.
+- `initFramebuffers()` arranca llamando a `freeFramebuffers()`, que libera los 18 objetos GL del juego anterior. Si agregás una textura nueva, **sumala también a esa lista** o vuelve la fuga.
+- `applySunrays()` usa `dye.write` como scratch y lo pisa entero. Es seguro porque el `advect` de tinta del frame siguiente escribe ahí de todas formas, pero por eso tiene que correr **después** de `step()` y sin ningún `dye.swap()` en el medio.
+- El radio del splat comparte la escala de Pavel: `cfg.splatSize / 100`, con `correctRadius()` agrandándolo en pantallas anchas. La conversión anterior (`× 0.0012`, sin corrección de aspect) daba manchas casi 4× más finas que la referencia.
 
 ---
 
@@ -128,9 +147,22 @@ Vive en `emit()` (bloque 8) y en las tres líneas de modulación del bucle (bloq
 |---|---|---|
 | graves | magnitud del empuje | elevada al cuadrado: `band.bass * band.bass`. Hace que el kick destaque y el ruido de fondo se ignore. |
 | medios | rotación del hue y saturación | `hueBase` avanza acumulativamente, nunca se resetea |
-| agudos | vorticidad + chispas | `curlAmt = cfg.curl * (0.42 + treble * 2.1)` |
+| agudos | vorticidad + chispas | `curlAmt = cfg.curl * (0.85 + treble * 1.25)`, rebaseado para que en reposo dé exactamente `cfg.curl` |
 | nivel general | disipación **inversa** | `dissAmt = cfg.dissipation * (1.35 - rms * 0.85)` → en el silencio la tinta se disuelve, en el drop se acumula |
 | onset | salto de emisor + mancha grande | el emisor cambia su offset de fase y aparece una mancha en posición aleatoria |
+
+### Paletas y la escala de la tinta
+
+Todos los splats piden el color a `dyeColor(energy, gain, fresh)`, sobre la constante `DYE_SCALE = 0.15`.
+
+**Ese 0.15 no es negociable a ojo.** Es la escala de `generateColor()` de Pavel y existe porque el bloom es el que produce el brillo: la tinta se inyecta oscura y de saturación pura, y el post-procesado la vuelve vívida. Subir el `gain` para "que se vea más" quema el núcleo a blanco y aplana el color.
+
+Dos paletas, en `cfg.palette`:
+
+- **`pavel`** — hue aleatorio y saturación plena. El color se renueva por temporizador (`updatePaletteColor`), **no** uno nuevo por splat: a 60 fps eso último se ve como ruido, no como color.
+- **`tinta`** — rampa azul → blanco → rojo indexada por `energy`, desaturada hacia el centro. Es la referencia visual declarada arriba.
+
+`cfg.hueDrift` sigue vivo en las dos: en `pavel` escala la velocidad de refresco (a 0.35 equivale al `COLOR_UPDATE_SPEED: 10` del original), en `tinta` desplaza el índice de la rampa.
 
 ### Emisores
 
@@ -144,39 +176,55 @@ Sin audio, `emit()` entra en modo reposo: manchas suaves con 9 % de probabilidad
 
 `BASE` son los valores de fábrica, `cfg` es la copia viva que editan los faders. El botón "Valores base" hace `Object.assign(cfg, BASE)`.
 
+Los valores de fluido siguen los defaults de Pavel, que es la referencia de la que parte el proyecto.
+
 ```js
-simRes: 192      // resolución de la simulación
-dyeRes: 1024     // resolución de la tinta
-dissipation: 1.0 // decaimiento de la tinta
-viscosity: 0.3   // decaimiento de la velocidad
-pressure: 0.8    // retención de presión entre frames
-iterations: 20   // iteraciones de Jacobi
-curl: 26         // vorticity confinement base
-splatSize: 0.28
+simRes: 128         // resolución de la simulación
+dyeRes: 1024        // resolución de la tinta
+dissipation: 1.0    // decaimiento de la tinta
+viscosity: 0.2      // decaimiento de la velocidad
+pressure: 0.8       // retención de presión entre frames
+iterations: 20      // iteraciones de Jacobi
+curl: 30            // vorticity confinement base
+splatSize: 0.28     // misma escala que su SPLAT_RADIUS (se divide por 100)
 sensitivity: 1.4
 force: 1.0
 hueDrift: 0.35
+palette: 'pavel'    // 'pavel' | 'tinta'
+bloom: true
+bloomIntensity: 0.8
+bloomThreshold: 0.6
+sunrays: true
+sunraysWeight: 1.0
 ```
 
 **Recetas útiles:**
-- Más cerca de la referencia visual (tinta que se acumula en capas): `dissipation ≈ 0.4`, `curl ≈ 45`
-- Más nítido y sin costo extra: subir solo `dyeRes` a 1536
-- Bajón de fps: bajar `iterations` a 12 antes que tocar `simRes`
+- Más cerca de la referencia visual (tinta que se acumula en capas): `palette: 'tinta'`, `dissipation ≈ 0.4`, `curl ≈ 45`
+- Más nítido y sin costo extra en la simulación: subir solo `dyeRes` a 1536
+- Bajón de fps: apagar **sunrays** primero (su máscara se escribe a resolución de tinta completa, que es el pase más caro del post-procesado), después bloom, y recién ahí bajar `iterations` a 12
+- Glow más marcado sin tocar el color: subir `bloomIntensity` o bajar `bloomThreshold`
 
-Agregar un fader nuevo = una entrada en el array `faders` (id del `<input>`, id del `<span>` del valor, clave de `cfg`, formateador) más el markup correspondiente. El binding se arma solo en el loop de abajo.
+Hay tres arrays de binding en el bloque 10 y los tres se arman solos en su loop; solo hace falta agregar el markup:
+
+- `faders` — deslizadores: id del `<input>`, id del `<span>` del valor, clave de `cfg`, formateador.
+- `toggles` — interruptores on/off: id del `<button>`, clave booleana de `cfg`.
+- `palettes` — selector excluyente: id del `<button>`, nombre de la paleta.
 
 ---
 
 ## 8. Estado y próximos pasos
 
 ### Deuda técnica conocida
-- `initFramebuffers()` no libera los recursos GL anteriores.
+- **El costo de GPU del post-procesado nunca se midió.** Los intentos con `EXT_disjoint_timer_query_webgl2` dieron números incoherentes (bloom solo ≈ sunrays solo ≈ los dos juntos) porque Chrome despriorizota la GPU de las pestañas en segundo plano, que es la situación bajo automatización. Hay que mirar el contador de fps con la pestaña en foco antes de dar el tema por cerrado.
 - No hay ruta de export/grabación.
 - La captura de pestaña pide `video: true` porque los navegadores no dan audio sin video en `getDisplayMedia`; el track de video se corta inmediatamente después, pero el diálogo igual pide elegir una pantalla.
 
 ### Próximos pasos, en orden de valor
-1. **Paletas fijas en vez de hue rotando.** El arcoíris es lo que más aleja el resultado de la referencia. Una rampa azul→blanco→rojo indexada por energía se acercaría bastante más. Es el cambio de mayor impacto visual por menor esfuerzo.
-2. **Presets guardables** (JSON del objeto `cfg`, serializado a un archivo o a la URL como hash).
-3. **Grabación** vía `canvas.captureStream()` + `MediaRecorder`, mezclando la pista de audio del stream para que el video salga sincronizado.
-4. **Modo pantalla completa sin panel** para presentar.
-5. Modularizar en archivos separados recién cuando 1–4 estén hechos.
+1. **Presets guardables** (JSON del objeto `cfg`, serializado a un archivo o a la URL como hash). Ahora hay bastantes más parámetros que antes, así que vale más que cuando se escribió esta lista.
+2. **Grabación** vía `canvas.captureStream()` + `MediaRecorder`, mezclando la pista de audio del stream para que el video salga sincronizado.
+3. **Modo pantalla completa sin panel** para presentar.
+4. Modularizar en archivos separados recién cuando 1–3 estén hechos.
+
+### Hecho
+- ~~Paletas fijas en vez de hue rotando~~ — hay selector Pavel / Tinta, ver §6.
+- ~~`initFramebuffers()` no libera los recursos GL anteriores~~ — `freeFramebuffers()` libera los 18 objetos del juego anterior.
