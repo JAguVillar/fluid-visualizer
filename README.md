@@ -38,21 +38,24 @@ Se eligen desde el panel, arriba a la izquierda:
 
 ## Controles
 
+Los **números son escenas** y las **letras modifican**. Es el reparto que
+aguanta que aparezcan modos o paletas nuevos sin correr todo de lugar.
+
 | Tecla | Acción |
 |---|---|
-| `F` | Pantalla completa |
-| `H` | Mostrar u ocultar el panel |
-| `1` · `2` | Paleta Pavel · Tinta |
-| `3` · `4` | Modo orgánico · espectral |
-| `D` | Dinámica: subidas y drops |
-| `5` … `8` | Escena Tinta · Pavel · Espectro · Humo |
+| `1` … `5` | Escena: Tinta · Pavel · Espectro · Humo · Centro |
 | `N` | Escena siguiente |
-| `B` | Bloom |
-| `S` | Sunrays |
-| `↑` `↓` | Sensibilidad |
+| `M` | Modo siguiente: orgánico · espectral · centro |
+| `P` | Paleta siguiente: Pavel · Tinta · Arcoíris |
 | `T` | Tap tempo: marcá el pulso con la tecla |
 | `Espacio` | Marcar el 1 del compás |
 | `A` | Volver al tempo automático |
+| `D` | Dinámica: subidas y drops |
+| `B` | Bloom |
+| `S` | Sunrays |
+| `↑` `↓` | Sensibilidad |
+| `F` | Pantalla completa |
+| `H` | Mostrar u ocultar el panel |
 | `C` | Limpiar el lienzo |
 | `R` | Volver a los valores base |
 | `?` | La lista de atajos, en pantalla |
@@ -122,7 +125,7 @@ se recupera solo sin recargar.
 
 ## Escenas
 
-Cuatro paquetes de parámetros con nombre, en `5` a `8` o con `N` para ir
+Cinco paquetes de parámetros con nombre, en `1` a `5` o con `N` para ir
 pasando. Un set largo con un solo look se hace pesado, y tocar ocho faders en
 vivo no es una opción.
 
@@ -132,6 +135,7 @@ vivo no es una opción.
 | **Pavel** | El look del proyecto original: color rotando por todo el círculo. |
 | **Espectro** | Modo espectral con la rampa de tinta: la armonía a la vista. |
 | **Humo** | Manchas anchas, poca vorticidad, mucha disolución. Para partes tranquilas. |
+| **Centro** | El disco con la imagen, el espectro alrededor y los rayos saliendo. |
 
 **El cambio espera al 1 de la próxima frase**, no entra en cualquier momento:
 cambiar en la mitad de un compás se ve como un error de la máquina y cambiar
@@ -149,8 +153,7 @@ el lienzo parpadea.
 
 ## Cómo entra la música
 
-Dos modos, con `3` y `4`. Cambian de dónde sale la inyección continua;
-la percusión —golpe, caja, hats— es la misma en los dos.
+Tres modos, con `M`. Cambian de dónde sale la música dentro del lienzo.
 
 - **Orgánico** — dos emisores recorren la pantalla y los graves los empujan.
   Es el modo original: lee el groove y el peso, y con eso alcanza para
@@ -160,12 +163,41 @@ la percusión —golpe, caja, hats— es la misma en los dos.
   los corre alrededor; el centroide sube y baja el anillo entero, así que
   abrir un filtro levanta la imagen. Es el modo para música con melodía o
   armonía a la vista.
+- **Centro** — el formato de los canales de música: un disco con tu imagen en
+  el medio, el espectro dibujado alrededor y los rayos saliendo hacia afuera.
+  Ver abajo.
+
+En orgánico y espectral la percusión es la misma —es el esqueleto rítmico, no
+el color del tema—; en centro sale toda del anillo, porque una mancha en
+posición al azar rompe la composición radial y se lee como un error.
 
 Solo entran los **picos** del espectro, no las 24 bandas: un pico es una nota
 o una parcial, y el resto es la falda del mismo sonido. El fader **Umbral del
 espectro** decide cuánto tiene que sobresalir una banda para entrar —más alto,
 menos chorros y más limpio; más bajo, más detalle y más riesgo de que se
 mezcle todo a gris—. Entran seis a la vez como máximo.
+
+## El modo Centro
+
+El espectro se dibuja alrededor de un disco: **el grave arriba y el agudo
+abajo, espejado**, así que la figura queda simétrica y se lee como una forma en
+vez de como ruido. Los picos del espectro estiran el contorno y disparan rayos
+hacia afuera; el bombo expande el anillo entero, la caja lo abre en dos lóbulos
+y los hats chispean sobre el borde.
+
+En el panel, el grupo **Centro** (solo aparece en este modo):
+
+- **Elegir imagen** — tu logo o foto, recortada en círculo dentro del disco.
+  Queda guardada en el navegador, así que no hay que volver a cargarla en cada
+  arranque. **Quitar** la borra.
+- **Disco del centro** — el radio del agujero. La imagen lo sigue sola.
+- **Radio del anillo** — dónde vive el contorno en reposo.
+- **Amplitud del espectro** — cuánto lo deforma la música.
+
+Un detalle que se nota si se toca: **los rayos están pintados, no simulados**.
+La simulación de fluidos es incompresible y la proyección de presión borra
+justo el flujo radial, así que empujar hacia afuera mueve la tinta pero nunca
+deja los rayos largos. El fluido igual hace lo suyo: los ondula y los deshilacha.
 
 ## Tempo
 
@@ -212,8 +244,9 @@ Se apaga con `D` si preferís una respuesta pareja todo el tiempo.
 El panel muestra el nivel de graves, medios, agudos y nivel general, más un LED
 que se enciende con cada golpe detectado y la lectura de tempo. Debajo hay cuatro grupos de controles:
 
-- **Escena** — los cuatro paquetes con nombre.
+- **Escena** — los cinco paquetes con nombre.
 - **Cómo entra la música** — el selector de modo y el umbral del espectro.
+- **Centro** — la imagen del disco y los radios del anillo (solo en modo centro).
 - **Reacción al audio** — sensibilidad, ganancia automática, dinámica, respuesta (cuánto
   suaviza el análisis: más bajo reacciona más rápido pero tiembla más), fuerza
   del golpe, tamaño de la mancha y filamentos.
@@ -227,6 +260,8 @@ que se enciende con cada golpe detectado y la lectura de tempo. Debajo hay cuatr
   rotando por todo el círculo de tonos.
 - **Tinta** — una rampa azul → blanco → rojo indexada por la energía del audio.
   Es la que se acerca a la referencia de tinta en agua.
+- **Arcoíris** — el tono sale del ángulo alrededor del centro. Está pensada
+  para el modo Centro, que es donde el ángulo significa algo.
 
 ### Recetas
 

@@ -24,6 +24,16 @@
      también al canvas del espectro y lo sacaba del flujo. */
   #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
 
+  /* El disco del centro. El tamaño lo pone JS en cada resize para que
+     coincida exacto con la máscara del shader, que trabaja en unidades de
+     altura de pantalla. */
+  #avatar{
+    position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);
+    border-radius:50%;object-fit:cover;display:none;
+    pointer-events:none;z-index:5;
+  }
+  #avatar.show{display:block}
+
   /* ---- console ---- */
   #console{
     position:fixed;top:16px;left:16px;width:290px;
@@ -181,6 +191,7 @@
     margin-top:9px;font-size:9px;line-height:1.5;color:var(--ink-faint);
   }
   .escenas{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line-soft)}
+  .escenas .src:last-child{grid-column:1/-1}
   /* La escena pedida y la puesta se distinguen: una está esperando el 1 de la
      próxima frase y la otra es la que se está viendo. */
   .escenas .src.pendiente{
@@ -340,18 +351,32 @@
         <button class="src" id="bEsc1">Pavel</button>
         <button class="src" id="bEsc2">Espectro</button>
         <button class="src" id="bEsc3">Humo</button>
+        <button class="src" id="bEsc4">Centro</button>
       </div>
       <div class="modo-nota" id="escenaNota"></div>
     </div>
 
     <div class="group">
       <div class="glabel">Cómo entra la música</div>
-      <div class="srcs two">
+      <div class="srcs">
         <button class="src" id="bModOrg">Orgánico</button>
         <button class="src" id="bModEsp">Espectral</button>
+        <button class="src" id="bModCen">Centro</button>
       </div>
       <div class="modo-nota" id="modoNota"></div>
       <div class="fader" style="margin-top:12px"><div class="top"><span class="nm">Umbral del espectro</span><span class="vl" id="vUmb"></span></div><input type="range" id="sUmb" min="0.6" max="2.5" step="0.05"></div>
+    </div>
+
+    <div class="group" id="grupoCentro">
+      <div class="glabel">Centro</div>
+      <div class="srcs two">
+        <button class="src" id="bImg">Elegir imagen</button>
+        <button class="src" id="bImgNo">Quitar</button>
+      </div>
+      <input type="file" id="imgPick" accept="image/*" hidden>
+      <div class="fader" style="margin-top:12px"><div class="top"><span class="nm">Disco del centro</span><span class="vl" id="vAgu"></span></div><input type="range" id="sAgu" min="0.06" max="0.35" step="0.01"></div>
+      <div class="fader"><div class="top"><span class="nm">Radio del anillo</span><span class="vl" id="vRad"></span></div><input type="range" id="sRad" min="0.08" max="0.4" step="0.01"></div>
+      <div class="fader"><div class="top"><span class="nm">Amplitud del espectro</span><span class="vl" id="vAmp"></span></div><input type="range" id="sAmp" min="0" max="0.35" step="0.01"></div>
     </div>
 
     <div class="group">
@@ -367,9 +392,10 @@
 
     <div class="group">
       <div class="glabel">Color</div>
-      <div class="srcs two">
+      <div class="srcs">
         <button class="src" id="bPalPavel">Pavel</button>
         <button class="src" id="bPalTinta">Tinta</button>
+        <button class="src" id="bPalArco">Arcoíris</button>
       </div>
       <div class="fader" style="margin-top:12px"><div class="top"><span class="nm">Movimiento del color</span><span class="vl" id="vHue"></span></div><input type="range" id="sHue" min="0" max="1" step="0.01"></div>
     </div>
@@ -399,24 +425,25 @@
   </div>
 </div>
 
+<img id="avatar" alt="">
 <div class="hint">Arrastrá sobre el lienzo · F pantalla completa · ? atajos</div>
 <div id="toast"></div>
 <div id="keys">
   <table>
     <caption>Atajos</caption>
-    <tr><td>F</td><td>Pantalla completa</td></tr>
-    <tr><td>H</td><td>Mostrar u ocultar el panel</td></tr>
-    <tr><td>1 · 2</td><td>Paleta Pavel · Tinta</td></tr>
-    <tr><td>3 · 4</td><td>Modo orgánico · espectral</td></tr>
-    <tr><td>D</td><td>Dinámica: subidas y drops</td></tr>
-    <tr><td>5 · 6 · 7 · 8</td><td>Escena Tinta · Pavel · Espectro · Humo</td></tr>
+    <tr><td>1 … 5</td><td>Escena: Tinta · Pavel · Espectro · Humo · Centro</td></tr>
     <tr><td>N</td><td>Escena siguiente</td></tr>
-    <tr><td>B</td><td>Bloom</td></tr>
-    <tr><td>S</td><td>Sunrays</td></tr>
-    <tr><td>↑ ↓</td><td>Sensibilidad</td></tr>
+    <tr><td>M</td><td>Modo siguiente: orgánico · espectral · centro</td></tr>
+    <tr><td>P</td><td>Paleta siguiente: Pavel · Tinta · Arcoíris</td></tr>
     <tr><td>T</td><td>Tap tempo (marcá el pulso)</td></tr>
     <tr><td>Espacio</td><td>Marcar el 1 del compás</td></tr>
     <tr><td>A</td><td>Volver al tempo automático</td></tr>
+    <tr><td>D</td><td>Dinámica: subidas y drops</td></tr>
+    <tr><td>B</td><td>Bloom</td></tr>
+    <tr><td>S</td><td>Sunrays</td></tr>
+    <tr><td>↑ ↓</td><td>Sensibilidad</td></tr>
+    <tr><td>F</td><td>Pantalla completa</td></tr>
+    <tr><td>H</td><td>Mostrar u ocultar el panel</td></tr>
     <tr><td>C</td><td>Limpiar el lienzo</td></tr>
     <tr><td>R</td><td>Volver a los valores base</td></tr>
     <tr><td>?</td><td>Esta lista</td></tr>
@@ -459,8 +486,11 @@ const BASE = {
   bloom: true, bloomIntensity: 0.8, bloomThreshold: 0.6,
   sunrays: true, sunraysWeight: 1.0,
   autoGain: false, smoothing: 0.72, dinamica: true,
-  modo: 'organico',      // 'organico' | 'espectral': de dónde sale la inyección continua
-  umbralEspectro: 1.2    // cuánto tiene que sobresalir una banda para entrar
+  modo: 'organico',      // 'organico' | 'espectral' | 'centro'
+  umbralEspectro: 1.2,   // cuánto tiene que sobresalir una banda para entrar
+  agujero: 0.16,         // radio del disco central, en unidades de ALTURA
+  radioAnillo: 0.20,     // radio base del contorno del espectro
+  amplitudAnillo: 0.13   // cuánto lo deforma la música
 };
 const cfg = Object.assign({}, BASE);
 
@@ -502,6 +532,85 @@ void main(){
   p.x *= aspect;
   vec3 splat = exp(-dot(p,p) / radius) * color;
   outColor = vec4(texture(uTarget, vUv).xyz + splat, 1.0);
+}`;
+
+/* El contorno del modo centro: el espectro dibujado alrededor de un disco.
+
+   Es UNA pasada de pantalla completa en vez de una mancha por banda. Un
+   contorno decente necesita unos 64 puntos de emisión y cada splat() son dos
+   pasadas (una a resolución de simulación y otra a resolución de tinta, que es
+   1024²): serían 128 pasadas por frame contra las 2 a 6 que hace el resto del
+   visualizador. Acá cada píxel calcula qué banda le toca por su ángulo y qué
+   tan lejos está del contorno, y sale un trazo continuo en vez de puntos. */
+const F_ANILLO = H + `
+uniform sampler2D uTarget;
+uniform float aspect;
+uniform float radio;        // radio base del contorno, en unidades de ALTURA
+uniform float grosor;       // ancho del trazo, al cuadrado (divide en el exp)
+uniform float amplitud;     // cuánto deforma el espectro al radio
+uniform float agujero;      // radio del disco central
+uniform float empuje;       // magnitud de la velocidad radial
+uniform float ganancia;     // brillo de la tinta
+uniform float esVelocidad;  // 1 = escribe velocidad, 0 = escribe tinta
+uniform float arcoiris;     // 1 = el tono sale del ángulo
+uniform float hue;          // desplazamiento del arcoíris
+uniform vec3  color;        // color fijo cuando la paleta no es arcoíris
+uniform float bandas[24];
+
+const float PI = 3.14159265359;
+
+vec3 hsv(float h, float s, float v){
+  vec3 q = abs(fract(vec3(h) + vec3(1.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);
+  return v * mix(vec3(1.0), clamp(q - 1.0, 0.0, 1.0), s);
+}
+
+void main(){
+  // p.x *= aspect deja las dos componentes en unidades de altura, así que un
+  // círculo acá es un círculo en pantalla y no hace falta corregir el aspecto
+  // como en el splat.
+  vec2 p = vUv - 0.5;
+  p.x *= aspect;
+  float r = length(p);
+  float ang = atan(p.x, p.y);          // 0 arriba, ±PI abajo
+
+  // Espejado sobre el eje vertical: el grave arriba, el agudo abajo, igual de
+  // los dos lados. Es la convención del género y es lo que hace que la figura
+  // se lea como una forma y no como ruido.
+  float f = (abs(ang) / PI) * 23.0;
+  int i = int(f);
+  float banda = mix(bandas[i], bandas[min(i + 1, 23)], fract(f));
+
+  float d = r - (radio + amplitud * banda);
+  float w = exp(-d * d / grosor);
+
+  vec3 prev = texture(uTarget, vUv).xyz;
+
+  if (esVelocidad > 0.5){
+    vec2 dir = r > 1e-5 ? p / r : vec2(0.0, 1.0);
+    // Adentro del agujero hay un empujón extra hacia afuera: sin él la tinta
+    // vuelve al centro por advección y lo ensucia por abajo de la imagen.
+    float dentro = 1.0 - smoothstep(agujero * 0.5, agujero * 1.1, r);
+    /* La estela empuja POR ÁNGULO: donde la banda pega, el chorro llega lejos;
+       donde no, se queda. Con un campo radial parejo todo se va junto y en vez
+       de rayos sale un anillo gigante que se escapa de la pantalla. */
+    float estela = exp(-max(0.0, d) / 0.30) * (0.1 + banda * 1.8);
+    outColor = vec4(prev.xy + dir * (empuje * (w + estela * 0.4) + empuje * 0.4 * dentro), 0.0, 1.0);
+  } else {
+    vec3 tinta = arcoiris > 0.5
+      ? hsv(fract(ang / (2.0 * PI) + hue), 1.0, 1.0)
+      : color;
+    /* El rayo se PINTA, no sale del fluido. La simulación es incompresible y
+       la proyección de presión borra justo el flujo radial: empujar hacia
+       afuera mueve la tinta, pero nunca deja los rayos largos de la
+       referencia. Va al cuadrado y solo hacia afuera (step) para que sean
+       pocos y marcados en vez de una alfombra. */
+    float rayo = step(0.0, d) * exp(-d / (0.03 + banda * 0.25)) * banda * banda * 0.9;
+    // La máscara del disco va en la MISMA pasada —limpiar el centro aparte
+    // costaría otra pasada de pantalla completa— y se aplica también a lo que
+    // se inyecta: si no, el rayo se pinta por adentro del disco.
+    float mascara = smoothstep(agujero * 0.82, agujero, r);
+    outColor = vec4((prev + tinta * ((w + rayo) * ganancia)) * mascara, 1.0);
+  }
 }`;
 
 const F_ADVECT = H + `
@@ -757,6 +866,7 @@ function initGL(){
   P = {
     copy:      Program(F_COPY),
     splat:     Program(F_SPLAT),
+    anillo:    Program(F_ANILLO),
     advect:    Program(F_ADVECT),
     curl:      Program(F_CURL),
     vorticity: Program(F_VORTICITY),
@@ -915,6 +1025,7 @@ function resize(){
   if (canvas.width !== w || canvas.height !== h){
     canvas.width = w; canvas.height = h;
     initFramebuffers();
+    if (typeof ajustarAvatar === 'function') ajustarAvatar();
   }
 }
 
@@ -2108,13 +2219,21 @@ function inkRamp(e){
   return hsv(e < 0.5 ? 0.60 : 0.98, 0.15 + d * 0.85, 1.0);
 }
 
-// `energy` ubica el color en la rampa (solo la usa la paleta tinta).
-// `gain` es el brillo relativo del splat sobre DYE_SCALE.
+/* El color de la paleta SIN la escala de tinta. El shader del anillo lo
+   necesita crudo porque aplica su propia ganancia; los splats lo piden a
+   través de dyeColor(), que le pone la escala. */
+function colorPaleta(energy, fresh){
+  if (cfg.palette === 'arcoiris') return hsv(energy + hueBase * 0.35, 1, 1);
+  if (cfg.palette === 'tinta') return inkRamp(energy + Math.sin(hueBase * 6.283) * 0.12);
+  return fresh ? hsv(Math.random(), 1, 1) : paletteColor;
+}
+
+// `energy` ubica el color en la rampa (en arcoíris es directamente el tono,
+// así que pasarle el ángulo normalizado hace que una chispa combine con el
+// anillo). `gain` es el brillo relativo del splat sobre DYE_SCALE.
 // `fresh` fuerza un color nuevo en vez del vigente (para el golpe).
 function dyeColor(energy, gain, fresh){
-  const c = cfg.palette === 'tinta'
-    ? inkRamp(energy + Math.sin(hueBase * 6.283) * 0.12)
-    : (fresh ? hsv(Math.random(), 1, 1) : paletteColor);
+  const c = colorPaleta(energy, fresh);
   const k = DYE_SCALE * gain;
   return [c[0] * k, c[1] * k, c[2] * k];
 }
@@ -2222,12 +2341,103 @@ function emitirEspectro(dt, t, radius, dinMul){
   }
 }
 
+/* --- modo centro ---
+   La forma más reconocible del género: un disco con un logo, el espectro
+   dibujado alrededor y los rayos saliendo hacia afuera. Usa el mismo fluido y
+   el mismo post-procesado que los otros dos modos; lo único distinto es que
+   la composición está organizada de forma radial.
+
+   Los sunrays juegan a favor: ya son una marcha radial desde el centro, así
+   que la tinta del anillo proyecta rayos hacia afuera sola. */
+
+const contorno = new Float32Array(NBANDAS);
+let pulsoAnillo = 0;                 // el bombo lo expande de golpe
+
+// Un punto del anillo en coordenadas de pantalla. El ángulo tiene el cero
+// ARRIBA, igual que en el shader (atan(x, y) y no atan(y, x)).
+function puntoAnillo(ang, R){
+  const asp = canvas.height / canvas.width;
+  return [0.5 + Math.sin(ang) * R * asp, 0.5 + Math.cos(ang) * R];
+}
+
+function emitirCentro(dt, dinMul){
+  /* Ataque rápido y caída lenta, como un VU. Sin la asimetría el contorno
+     tiembla a 60 Hz y se lee como ruido; con ella respira. El piso de 0.1
+     saca el ruido de fondo, que si no infla el anillo entero en silencio. */
+  for (let b = 0; b < NBANDAS; b++){
+    const v = Math.max(0, bandas[b] - 0.1) * 1.15;
+    contorno[b] += (v - contorno[b]) * Math.min(1, dt * (v > contorno[b] ? 25 : 6));
+  }
+  pulsoAnillo = Math.max(0, pulsoAnillo - dt * 3.5);
+
+  const tens = cfg.dinamica ? din.tension : 0;
+  const desc = cfg.dinamica ? din.descarga : 0;
+  const c = colorPaleta(0.5, false);
+  const u = P.anillo.u;
+
+  P.anillo.use();
+  gl.uniform1f(u.aspect, canvas.width / canvas.height);
+  gl.uniform1f(u.radio, cfg.radioAnillo + pulsoAnillo * 0.025 + tens * 0.02 + desc * 0.04);
+  gl.uniform1f(u.amplitud, cfg.amplitudAnillo * (1 + tens * 0.35));
+  // El trazo comparte la escala del tamaño de mancha: mover ese fader engorda
+  // las manchas y el anillo juntos, que es lo que uno espera.
+  gl.uniform1f(u.grosor, Math.pow(cfg.splatSize * 0.05, 2));
+  gl.uniform1f(u.agujero, cfg.agujero);
+  gl.uniform1f(u.empuje, (0.35 + pulsoAnillo * 0.9 + desc * 1.2) * cfg.force * dinMul * 900);
+  gl.uniform1f(u.ganancia, DYE_SCALE * (0.35 + band.rms * 0.8 + desc * 0.6));
+  gl.uniform1f(u.arcoiris, cfg.palette === 'arcoiris' ? 1 : 0);
+  gl.uniform1f(u.hue, hueBase * 0.35);
+  gl.uniform3f(u.color, c[0], c[1], c[2]);
+  // Program() guarda los uniforms por nombre y para un array el nombre que
+  // devuelve getActiveUniform es "bandas[0]".
+  gl.uniform1fv(u['bandas[0]'], contorno);
+
+  gl.uniform1f(u.esVelocidad, 1);
+  gl.uniform1i(u.uTarget, velocity.read.attach(0));
+  blit(velocity.write); velocity.swap();
+
+  gl.uniform1f(u.esVelocidad, 0);
+  gl.uniform1i(u.uTarget, dye.read.attach(0));
+  blit(dye.write); dye.swap();
+}
+
+/* La percusión también sale del centro: una mancha en posición al azar rompe
+   la composición radial y se lee como un error, no como un golpe. */
+function lobulosCaja(radius){
+  const R = cfg.radioAnillo + cfg.amplitudAnillo * 0.6;
+  const mag = (0.45 + detCaja.fuerza) * cfg.force * 2400;
+  for (const s of [-1, 1]){
+    const ang = s * Math.PI / 2;                 // los costados
+    const [x, y] = puntoAnillo(ang, R);
+    const c = dyeColor(ang / (Math.PI * 2), 1.2 + detCaja.fuerza * 1.2, true);
+    splat(x, y, Math.sin(ang) * mag, Math.cos(ang) * mag, c, radius * 0.85);
+  }
+}
+
+function chispasBorde(radius){
+  const n = 1 + Math.round(detHat.fuerza * 2);
+  for (let i = 0; i < n; i++){
+    const ang = Math.random() * Math.PI * 2 - Math.PI;
+    const R = cfg.radioAnillo + cfg.amplitudAnillo * (0.3 + Math.random() * 0.8);
+    const [x, y] = puntoAnillo(ang, R);
+    const mag = (500 + detHat.fuerza * 900) * cfg.force;
+    const c = dyeColor(ang / (Math.PI * 2), 0.8 + detHat.fuerza * 1.2);
+    splat(x, y, Math.sin(ang) * mag, Math.cos(ang) * mag, c, radius * 0.3);
+  }
+}
+
 function emit(hasAudio, dt, t, beat){
   const radius = splatRadius();
   driftEmitters(t);
   updatePaletteColor(dt);
 
   if (!hasAudio){
+    // En modo centro el reposo es el anillo respirando: además hay que seguir
+    // corriendo la pasada, que es la que mantiene limpio el disco del medio.
+    if (cfg.modo === 'centro'){
+      emitirCentro(dt, 1);
+      return;
+    }
     // modo en reposo: corrientes suaves para que nunca quede quieto
     if (Math.random() < 0.09){
       const e = emitters[Math.random() < 0.5 ? 0 : 1];
@@ -2256,8 +2466,11 @@ function emit(hasAudio, dt, t, beat){
      está es literalmente liberar lo que la subida acumuló. */
   if (din.estalla){
     din.estalla = false;
+    // En modo centro el drop empuja el anillo entero en vez de tirar chorros
+    // desde el medio: el gesto ya es radial y el disco tiene que quedar limpio.
+    if (cfg.modo === 'centro') pulsoAnillo = Math.max(pulsoAnillo, 1.6);
     const aspecto = canvas.height / canvas.width;
-    const n = 10;
+    const n = cfg.modo === 'centro' ? 0 : 10;
     for (let i = 0; i < n; i++){
       const a = (i / n) * TAU + Math.random() * 0.35;
       const r = 0.16 + Math.random() * 0.16;
@@ -2271,9 +2484,20 @@ function emit(hasAudio, dt, t, beat){
     }
   }
 
-  // La inyección CONTINUA es lo que cambia entre modos. La percusión —golpe,
-  // caja, hats— es la misma en los dos: es el esqueleto rítmico, no el color
-  // del tema, y apagarla en un modo dejaría la mitad de la música afuera.
+  /* El modo centro se lleva TODA la emisión, no solo la continua: la
+     percusión también sale del anillo. Una mancha en posición al azar en el
+     medio de una composición radial se lee como un error de la máquina. */
+  if (cfg.modo === 'centro'){
+    if (beat){ beatFlash = 1; pulsoAnillo = 1; }
+    emitirCentro(dt, dinMul);
+    if (golpes.caja) lobulosCaja(radius);
+    if (golpes.hat) chispasBorde(radius);
+    return;
+  }
+
+  // La inyección CONTINUA es lo que cambia entre los otros dos modos. La
+  // percusión —golpe, caja, hats— es la misma en los dos: es el esqueleto
+  // rítmico, no el color del tema, y apagarla dejaría la mitad afuera.
   if (cfg.modo === 'espectral') emitirEspectro(dt, t, radius, dinMul);
 
   // graves → empuje continuo desde los emisores que van a la deriva
@@ -2371,17 +2595,68 @@ const faders = [
   ['sBThr','vBThr','bloomThreshold', v => v.toFixed(2)],
   ['sSunW','vSunW','sunraysWeight',  v => v.toFixed(2)],
   ['sSmo','vSmo','smoothing',        v => v.toFixed(2)],
-  ['sUmb','vUmb','umbralEspectro',   v => v.toFixed(2) + '×']
+  ['sUmb','vUmb','umbralEspectro',   v => v.toFixed(2) + '×'],
+  ['sAgu','vAgu','agujero',          v => v.toFixed(2)],
+  ['sRad','vRad','radioAnillo',      v => v.toFixed(2)],
+  ['sAmp','vAmp','amplitudAnillo',   v => v.toFixed(2)]
 ];
 
 // Interruptores on/off. Comparten el estilo de los botones de fuente.
 const toggles = [['bBloom','bloom'], ['bSun','sunrays'], ['bAuto','autoGain'], ['bDin','dinamica']];
-const palettes = [['bPalPavel','pavel'], ['bPalTinta','tinta']];
-const modos = [['bModOrg','organico'], ['bModEsp','espectral']];
+const palettes = [['bPalPavel','pavel'], ['bPalTinta','tinta'], ['bPalArco','arcoiris']];
+const modos = [['bModOrg','organico'], ['bModEsp','espectral'], ['bModCen','centro']];
+const NOMBRE_MODO = { organico:'Orgánico', espectral:'Espectral', centro:'Centro' };
+const NOMBRE_PALETA = { pavel:'Pavel', tinta:'Tinta', arcoiris:'Arcoíris' };
 const NOTA_MODO = {
   organico: 'Dos emisores a la deriva, empujados por los graves.',
-  espectral: 'Cada banda entra por su lugar en un anillo; el centroide lo sube y lo baja.'
+  espectral: 'Cada banda entra por su lugar en un anillo; el centroide lo sube y lo baja.',
+  centro: 'El espectro alrededor de un disco, con los rayos saliendo hacia afuera.'
 };
+
+/* --- la imagen del centro ---
+   Va como elemento del DOM y no como textura: el disco tapa tinta que igual no
+   se ve, así se dibuja nítida sin pasar por el fluido, y cambiarla no toca
+   nada de GL. */
+const CLAVE_IMG = 'fluid.avatar';
+const avatarEl = el('avatar');
+
+function ajustarAvatar(){
+  // El shader trabaja en unidades de ALTURA de pantalla, así que el diámetro
+  // en píxeles CSS es 2 × agujero × alto del lienzo. Si esto se desincroniza,
+  // se ve un borde de tinta asomando por debajo de la imagen.
+  const d = Math.round(cfg.agujero * 2 * canvas.clientHeight);
+  avatarEl.style.width = avatarEl.style.height = d + 'px';
+  avatarEl.classList.toggle('show', !!avatarEl.getAttribute('src') && cfg.modo === 'centro');
+}
+
+function ponerImagen(dataUrl){
+  if (dataUrl) avatarEl.src = dataUrl;
+  else avatarEl.removeAttribute('src');
+  ajustarAvatar();
+}
+
+el('bImg').onclick = () => el('imgPick').click();
+el('imgPick').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const fr = new FileReader();
+  fr.onload = () => {
+    ponerImagen(fr.result);
+    // Se guarda para no tener que volver a cargarla en cada arranque de la
+    // fecha. Con tope: localStorage no es lugar para una foto de cámara, y
+    // pasarse tira una excepción que dejaría la imagen sin poner.
+    try{ if (fr.result.length < 2e6) localStorage.setItem(CLAVE_IMG, fr.result); }catch(err){}
+  };
+  fr.readAsDataURL(f);
+};
+el('bImgNo').onclick = () => {
+  ponerImagen(null);
+  try{ localStorage.removeItem(CLAVE_IMG); }catch(err){}
+};
+try{
+  const guardada = localStorage.getItem(CLAVE_IMG);
+  if (guardada) ponerImagen(guardada);
+}catch(err){}
 
 function syncFaders(){
   for (const [sid, vid, key, fmt] of faders){
@@ -2392,6 +2667,9 @@ function syncFaders(){
   for (const [bid, name] of palettes) el(bid).classList.toggle('on', cfg.palette === name);
   for (const [bid, name] of modos) el(bid).classList.toggle('on', cfg.modo === name);
   el('modoNota').textContent = NOTA_MODO[cfg.modo];
+  // Los controles del centro son UI muerta en los otros dos modos.
+  el('grupoCentro').style.display = cfg.modo === 'centro' ? '' : 'none';
+  ajustarAvatar();
 }
 
 for (const [bid, key] of toggles){
@@ -2412,6 +2690,7 @@ for (const [sid, vid, key, fmt] of faders){
     cfg[key] = parseFloat(e.target.value);
     el(vid).textContent = fmt(cfg[key]);
     if (key === 'simRes' || key === 'dyeRes') initFramebuffers();
+    if (key === 'agujero') ajustarAvatar();
   });
 }
 syncFaders();
@@ -2434,25 +2713,39 @@ const ESCENAS = [
       palette:'tinta', modo:'organico',
       dissipation:0.45, viscosity:0.2, curl:45, splatSize:0.30, force:1.0,
       hueDrift:0.25, umbralEspectro:1.2,
+      agujero:0.16, radioAnillo:0.20, amplitudAnillo:0.13,
       bloomIntensity:0.85, bloomThreshold:0.6, sunraysWeight:1.0 } },
 
   { id:'pavel', nombre:'Pavel', cfg:{
       palette:'pavel', modo:'organico',
       dissipation:1.0, viscosity:0.2, curl:30, splatSize:0.28, force:1.0,
       hueDrift:0.35, umbralEspectro:1.2,
+      agujero:0.16, radioAnillo:0.20, amplitudAnillo:0.13,
       bloomIntensity:0.8, bloomThreshold:0.6, sunraysWeight:1.0 } },
 
   { id:'espectro', nombre:'Espectro', cfg:{
       palette:'tinta', modo:'espectral',
       dissipation:0.9, viscosity:0.25, curl:38, splatSize:0.22, force:1.1,
       hueDrift:0.3, umbralEspectro:1.2,
+      agujero:0.16, radioAnillo:0.20, amplitudAnillo:0.13,
       bloomIntensity:0.9, bloomThreshold:0.55, sunraysWeight:0.8 } },
 
   { id:'humo', nombre:'Humo', cfg:{
       palette:'pavel', modo:'espectral',
       dissipation:1.8, viscosity:0.6, curl:18, splatSize:0.45, force:0.8,
       hueDrift:0.15, umbralEspectro:1.5,
-      bloomIntensity:0.6, bloomThreshold:0.7, sunraysWeight:1.2 } }
+      agujero:0.20, radioAnillo:0.24, amplitudAnillo:0.10,
+      bloomIntensity:0.6, bloomThreshold:0.7, sunraysWeight:1.2 } },
+
+  /* Poca vorticidad a propósito: el curl enrosca, y acá lo que se busca es que
+     los rayos salgan derechos desde el centro. Los sunrays van fuertes porque
+     son literalmente una marcha radial desde el medio de la pantalla. */
+  { id:'centro', nombre:'Centro', cfg:{
+      palette:'arcoiris', modo:'centro',
+      dissipation:0.9, viscosity:0.15, curl:12, splatSize:0.32, force:1.2,
+      hueDrift:0.20, umbralEspectro:1.2,
+      agujero:0.16, radioAnillo:0.18, amplitudAnillo:0.10,
+      bloomIntensity:1.2, bloomThreshold:0.35, sunraysWeight:1.3 } }
 ];
 
 let escenaActual = 1, escenaPedida = -1;    // arranca en Pavel, los valores de fábrica
@@ -2588,16 +2881,19 @@ const ATAJOS = {
   r: () => { pulsar('bReset'); toast('Valores base'); },
   b: () => { pulsar('bBloom'); toast('Bloom', cfg.bloom ? 'ON' : 'OFF'); },
   s: () => { pulsar('bSun');   toast('Sunrays', cfg.sunrays ? 'ON' : 'OFF'); },
-  1: () => { pulsar('bPalPavel'); toast('Paleta', 'PAVEL'); },
-  2: () => { pulsar('bPalTinta'); toast('Paleta', 'TINTA'); },
-  3: () => { pulsar('bModOrg'); toast('Modo', 'ORGÁNICO'); },
-  4: () => { pulsar('bModEsp'); toast('Modo', 'ESPECTRAL'); },
-  d: () => { pulsar('bDin'); toast('Dinámica', cfg.dinamica ? 'ON' : 'OFF'); },
-  5: () => escenaPorTecla(0),
-  6: () => escenaPorTecla(1),
-  7: () => escenaPorTecla(2),
-  8: () => escenaPorTecla(3),
+  /* Los números son SOLO escenas y las letras modifican. Con paletas en 1-2 y
+     modos en 3-4 no quedaba lugar para un tercer modo, y cada cosa nueva iba a
+     correr todo de nuevo. Así crece sin chocar, y en vivo los números son lo
+     que uno aprieta sin pensar. */
+  1: () => escenaPorTecla(0),
+  2: () => escenaPorTecla(1),
+  3: () => escenaPorTecla(2),
+  4: () => escenaPorTecla(3),
+  5: () => escenaPorTecla(4),
   n: () => escenaPorTecla(((escenaPedida >= 0 ? escenaPedida : escenaActual) + 1) % ESCENAS.length),
+  m: () => ciclar(modos, cfg.modo, 'Modo', NOMBRE_MODO),
+  p: () => ciclar(palettes, cfg.palette, 'Paleta', NOMBRE_PALETA),
+  d: () => { pulsar('bDin'); toast('Dinámica', cfg.dinamica ? 'ON' : 'OFF'); },
   t: () => { const b = tapTempo(performance.now()); toast('Tap', b ? b.toFixed(0) + ' BPM' : '…'); },
   a: () => { tempoAutomatico(); toast('Tempo automático'); },
   ' ': () => toast(marcarUno(performance.now()) ? 'Marcado el 1' : 'Sin tempo enganchado'),
@@ -2605,6 +2901,15 @@ const ATAJOS = {
   arrowdown: () => nudgeSens(-0.1),
   '?': () => el('keys').classList.toggle('show')
 };
+
+/* Ciclar aprieta el botón que sigue en la lista, no cambia cfg a mano: los
+   atajos y el panel tienen que pasar por el mismo lugar o divergen. */
+function ciclar(lista, valorActual, etiqueta, nombres){
+  const i = lista.findIndex(([, v]) => v === valorActual);
+  const [bid, valor] = lista[(i + 1) % lista.length];
+  pulsar(bid);
+  toast(etiqueta, nombres[valor].toUpperCase());
+}
 
 function escenaPorTecla(i){
   const cuando = pedirEscena(i);

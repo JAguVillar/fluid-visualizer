@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Banco de pruebas — modo centro</title>
+<style>
+  body{background:#0b0b0c;color:#e8e6e1;font:13px/1.6 ui-monospace,Consolas,monospace;padding:24px;margin:0}
+  pre{white-space:pre-wrap}
+  .ok{color:#7dd3c0} .mal{color:#ff6b4a}
+  iframe{position:fixed;right:12px;bottom:12px;width:420px;height:280px;border:1px solid #333}
+</style>
+<pre id="out">corriendo…</pre>
+<iframe id="app" src="../fluid-visualizer.html"></iframe>
+<script>
+/* Este banco necesita GPU, así que corre el visualizador DE VERDAD dentro de
+   un iframe y lo maneja desde afuera. Como los dos salen del mismo origen,
+   `w.eval` alcanza el ámbito del script de la página —donde viven `gl`, `dye`
+   y `emit`, que son declaraciones léxicas y no propiedades de window—.
+
+   El bucle de rAF se congela con la pestaña en segundo plano, así que los
+   frames se avanzan a mano. */
+const out = document.getElementById('out');
+const log = (t, clase) => {
+  out.innerHTML += '\n' + (clase ? '<span class="' + clase + '">' + t + '</span>' : t);
+  console.log('[anillo] ' + t);
+};
+
+const app = document.getElementById('app');
+const listo = new Promise(r => app.onload = r);
+
+function ev(codigo){ return app.contentWindow.eval(codigo); }
+
+// Espectro fijo con un solo pico, para saber dónde tiene que abultar.
+function espectroConPico(banda){
+  ev(`window.readAudio = function(){
+    for (let b = 0; b < 24; b++) bandas[b] = 0.10;
+    bandas[${banda}] = 0.95;
+    centroide = 0.5;
+    band.bass = 0.2; band.mid = 0.2; band.treble = 0.2; band.rms = 0.3;
+    raw.bass = 0.2; raw.rms = 0.3;
+    return true;
+  }`);
+}
+
+// Pinta N frames del anillo SIN advección: así se mide la geometría del
+// shader y no dónde terminó la tinta después de moverse.
+function pintar(n){
+  ev(`clearAll(); for (let i = 0; i < ${n}; i++){ readAudio(); emit(true, 1/60, i/60, false); }`);
+}
+
+/* Perfil radial: para cada ángulo, a qué distancia del centro está el píxel
+   más brillante de la textura de tinta. */
+function perfil(paso){
+  return ev(`(function(){
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dye.read.fbo);
+    const W = dye.read.w, H = dye.read.h, px = new Float32Array(4), asp = H / W;
+    const brillo = (ang, rr) => {
+      const u = 0.5 + Math.sin(ang) * rr * asp, v = 0.5 + Math.cos(ang) * rr;
+      gl.readPixels(Math.round(u*W), Math.round(v*H), 1, 1, gl.RGBA, gl.FLOAT, px);
+      return px[0] + px[1] + px[2];
+    };
+    const salida = [];
+    for (let g = -180; g <= 180; g += ${paso}){
+      const ang = g * Math.PI / 180;
+      let mejor = -1, mejorR = 0;
+      for (let rr = 0.14; rr < 0.36; rr += 0.004){
+        const b = brillo(ang, rr);
+        if (b > mejor){ mejor = b; mejorR = rr; }
+      }
+      salida.push([g, +mejorR.toFixed(3), +mejor.toFixed(3)]);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return salida;
+  })()`);
+}
+
+async function main(){
+  await listo;
+  await new Promise(r => setTimeout(r, 400));
+
+  ev(`aplicarEscena(4)`);      // la escena Centro
+  const modo = ev(`cfg.modo`);
+  log('escena Centro'.padEnd(30) + ' modo=' + modo + ' paleta=' + ev(`cfg.palette`),
+      modo === 'centro' ? 'ok' : 'mal');
+
+  log('\n--- la banda cae en su ángulo ---');
+  for (const banda of [0, 6, 12, 23]){
+    espectroConPico(banda);
+    pintar(6);
+    const p = perfil(3);
+    const esperado = banda / 23 * 180;
+    const orden = p.slice().sort((a, b) => b[1] - a[1]);
+    const pico = Math.abs(orden[0][0]);
+    // El espejo tiene que dar el mismo radio del otro lado.
+    const espejo = p.find(v => v[0] === -orden[0][0]);
+    const dif = Math.abs(pico - esperado);
+    log(('banda ' + banda + ' → ' + esperado.toFixed(0) + '°').padEnd(30)
+        + ' pico en ' + pico + '° (error ' + dif.toFixed(0) + '°)'
+        + ' · espejo ' + espejo[1] + ' vs ' + orden[0][1],
+        dif <= 6 && Math.abs(espejo[1] - orden[0][1]) < 0.03 ? 'ok' : 'mal');
+  }
+
+  log('\n--- el disco del centro queda limpio ---');
+  {
+    espectroConPico(6);
+    // Con advección: es la advección la que mete tinta de vuelta al centro.
+    ev(`clearAll(); for (let i = 0; i < 90; i++){ readAudio(); emit(true, 1/60, i/60, false); step(1/60, cfg.curl, cfg.dissipation); }`);
+    const dentro = ev(`(function(){
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dye.read.fbo);
+      const W = dye.read.w, H = dye.read.h, px = new Float32Array(4), asp = H / W;
+      let peor = 0;
+      for (let g = 0; g < 360; g += 15){
+        const ang = g * Math.PI / 180;
+        for (let rr = 0; rr < cfg.agujero * 0.8; rr += 0.01){
+          const u = 0.5 + Math.sin(ang) * rr * asp, v = 0.5 + Math.cos(ang) * rr;
+          gl.readPixels(Math.round(u*W), Math.round(v*H), 1, 1, gl.RGBA, gl.FLOAT, px);
+          peor = Math.max(peor, px[0] + px[1] + px[2]);
+        }
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return peor;
+    })()`);
+    log('tinta adentro del disco'.padEnd(30) + ' máx ' + dentro.toFixed(4) + ' (sobre 90 frames)',
+        dentro < 0.01 ? 'ok' : 'mal');
+  }
+
+  log('\n--- costo ---');
+  {
+    const pasadas = ev(`(function(){
+      const real = window.blit; let n = 0;
+      window.blit = function(){ n++; return real.apply(this, arguments); };
+      emit(true, 1/60, 5, false);
+      window.blit = real;
+      return n;
+    })()`);
+    log('pasadas por frame'.padEnd(30) + ' ' + pasadas + ' (una de velocidad y una de tinta)',
+        pasadas === 2 ? 'ok' : 'mal');
+  }
+
+  log('\n--- pérdida de contexto ---');
+  {
+    ev(`window.__x = gl.getExtension('WEBGL_lose_context'); __x.loseContext();`);
+    await new Promise(r => setTimeout(r, 300));
+    const perdido = ev(`gl.isContextLost()`);
+    ev(`__x.restoreContext()`);
+    await new Promise(r => setTimeout(r, 700));
+    const ok = ev(`!gl.isContextLost() && !!P.anillo && gl.getError() === 0`);
+    log('se pierde y vuelve'.padEnd(30) + ' perdido=' + perdido + ' · programa del anillo=' + ev(`!!P.anillo`),
+        perdido && ok ? 'ok' : 'mal');
+  }
+
+  log('\nlisto.');
+}
+
+main().catch(e => log('EXPLOTÓ: ' + (e && e.stack || e), 'mal'));
+</script>

@@ -40,7 +40,8 @@ para ubicarte:
 ```
 /* ========== 1. CONTEXTO WEBGL2 ========== */   detección de capacidades + pantalla de error
 /* ========== 2. PARÁMETROS ========== */        BASE (valores de fábrica) y cfg (valores vivos)
-/* ========== 3. SHADERS ========== */           VERT + 15 fragment shaders como strings
+/* ========== 3. SHADERS ========== */           VERT + 16 fragment shaders como strings
+                                                 (F_ANILLO es el del modo centro)
 /* ========== 4. UTILIDADES GL ========== */     initGL, compile, Program, blit, createFBO, createDouble
 /* ========== 5. BÚFERES DE SIMULACIÓN ========== */  initFramebuffers, dims, resize
 /* ========== 6. PASOS DE LA SIMULACIÓN ========== */ splat, step, render, clearAll
@@ -49,9 +50,10 @@ para ubicarte:
         --- auto-ganancia ---
         --- grilla de tempo ---     envolvente, autocorrelación, fase, reloj, tap
         --- dinámica ---            bajones, subidas y drops
-/* ========== 8. COLOR Y EMISORES ========== */  paletas, dyeColor, anillo espectral, emit  ← el mapeo artístico
+/* ========== 8. COLOR Y EMISORES ========== */  paletas, dyeColor, anillo espectral,
+                                                 modo centro, emit  ← el mapeo artístico
 /* ========== 9. PUNTERO ========== */           interacción con mouse/touch
-/* ========== 10. PANEL ========== */            faders, toggles, escenas, medidores, plegado
+/* ========== 10. PANEL ========== */            faders, toggles, escenas, imagen del centro, medidores
 /* ========== 10b. PRESENTACIÓN ========== */    fullscreen, atajos, avisos, cursor, wake lock
 /* ========== 11. BUCLE ========== */            rAF + pérdida/restauración de contexto
 ```
@@ -319,11 +321,13 @@ del drop y `din.estalla` como bandera de un solo uso que consume `emit()`.
 Vive en `emit()` (bloque 8) y en las líneas de modulación del bucle (bloque
 11). **Esta es la parte artística; el resto es infraestructura.**
 
-### Los dos modos de inyección
+### Los tres modos
 
-`cfg.modo` decide de dónde sale la inyección **continua**. La percusión —golpe,
-caja, hats— es la misma en los dos: es el esqueleto rítmico, y apagarla en un
-modo dejaría la mitad de la música afuera.
+`cfg.modo` decide de dónde sale la música dentro del lienzo. En orgánico y
+espectral cambia solo la inyección **continua** y la percusión es la misma —es
+el esqueleto rítmico, y apagarla dejaría la mitad de la música afuera—; el modo
+centro se lleva todo, porque una mancha en posición al azar rompe la
+composición radial y se lee como un error de la máquina.
 
 **Orgánico** (el original): dos emisores recorren la pantalla con sumas de
 senos de frecuencias inconmensurables y los graves los empujan. Lee el groove
@@ -352,6 +356,57 @@ ecualizador:
 El anillo no cierra la vuelta (0.86 de giro). La costura hace legible dónde
 empieza el grave y termina el agudo; con el círculo entero los extremos se
 pegan y se lee como decoración.
+
+**Centro**: el formato de los canales de música. Un disco con una imagen en el
+medio, el espectro dibujado alrededor —grave arriba, agudo abajo, espejado
+sobre el eje vertical— y rayos saliendo hacia afuera.
+
+#### Por qué el anillo es un shader y no cien manchas
+
+Un contorno continuo necesita unos 64 puntos de emisión, y cada `splat()` son
+**dos pasadas de pantalla completa** (una a resolución de simulación y otra a
+resolución de tinta, 1024²). Serían 128 pasadas por frame contra las 2 a 6 que
+hace el resto del visualizador.
+
+`F_ANILLO` lo resuelve en una sola pasada por textura: cada píxel calcula por
+su ángulo qué banda le toca, interpola con la vecina y mide su distancia al
+contorno. Medido, el modo entero cuesta **0.25 ms más por frame** que el
+orgánico y es más barato que el espectral, que sí tira manchas.
+
+La máscara del disco central va en la **misma pasada** que la inyección de
+tinta: limpiarlo aparte costaría otra pasada de pantalla completa. Y se aplica
+también a lo que se inyecta, no solo a lo que ya había, porque si no el rayo se
+pinta por adentro del disco.
+
+#### Los rayos están PINTADOS, no simulados
+
+Es lo que más sorprende de este modo y lo que hay que saber antes de tocarlo.
+La simulación es incompresible: el paso de presión existe justamente para
+eliminar la divergencia, y un chorro radial hacia afuera es divergencia pura.
+Se probó empujar más fuerte (el fluido se agita pero no salen rayos), bajar las
+iteraciones de presión a 4 (aparece expansión, pero como un anillo gigante que
+se va de pantalla) y ensanchar el campo radial (todo se mueve junto, sin
+rayos). Lo que funciona es una cola pintada hacia afuera desde el contorno, con
+largo y brillo proporcionales a la banda **al cuadrado**, para que sean pocos y
+marcados en vez de una alfombra.
+
+El fluido no queda de adorno: es el que ondula y deshilacha esos rayos, y es la
+diferencia entre esto y un visualizador de barras. La velocidad radial sigue
+inyectándose —le da vida a la tinta— pero es la cola pintada la que dibuja el
+rayo, y su empuje va **por ángulo**: donde la banda pega, el chorro llega
+lejos; con un campo parejo se va todo junto.
+
+Adentro del agujero hay un empujón extra hacia afuera. Sin él la advección
+mete tinta de vuelta al centro y se ve asomar por abajo de la imagen.
+
+#### La imagen del centro
+
+Va como elemento del DOM (`#avatar`) y no como textura de GL: el disco tapa
+tinta que igual no se ve, así se dibuja nítida y cambiarla no toca nada de GL.
+El tamaño lo pone `ajustarAvatar()` en cada resize como `2 × cfg.agujero ×
+canvas.clientHeight`, porque el shader trabaja en unidades de **altura** de
+pantalla. Si eso se desincroniza, asoma un borde de tinta por debajo de la
+imagen. Se guarda en `localStorage` con tope de 2 MB.
 
 ### Qué modula cada señal
 
@@ -410,6 +465,8 @@ No incluyen sensibilidad, respuesta, ganancia automática ni dinámica —eso es
 calibración de la ENTRADA, se ajusta una vez por sala— ni las resoluciones,
 porque cambiarlas vacía los búferes y el lienzo parpadea en negro justo en el
 momento del cambio.
+
+Son cinco: Tinta, Pavel, Espectro, Humo y Centro.
 
 **El cambio espera al 1 de la próxima frase.** En la mitad de un compás se lee
 como un error de la máquina; en el 1 se lee como parte de la música. Apretar la
@@ -486,14 +543,20 @@ sunraysWeight: 1.0
 autoGain: false     // adapta sensitivity con constante de ~10 s
 smoothing: 0.72     // smoothingTimeConstant, SOLO del analizador fino
 dinamica: true      // bajones, subidas y drops
-modo: 'organico'    // 'organico' | 'espectral'
+modo: 'organico'    // 'organico' | 'espectral' | 'centro'
 umbralEspectro: 1.2 // cuánto sobresale una banda para entrar al anillo
+agujero: 0.16       // radio del disco central, en unidades de ALTURA
+radioAnillo: 0.20   // radio del contorno del espectro en reposo
+amplitudAnillo: 0.13// cuánto lo deforma la música
 ```
 
-Las **escenas** (teclas `5`–`8`) reemplazaron a las recetas que estaban acá:
+Los tres últimos solo hacen algo en modo centro, y su grupo del panel se
+esconde en los otros dos: UI muerta es peor que UI ausente.
+
+Las **escenas** (teclas `1`–`5`) reemplazaron a las recetas que estaban acá:
 *Tinta* es la que se acerca a la referencia visual, *Pavel* el look original,
-*Espectro* el modo espectral con la rampa de tinta y *Humo* una versión ancha y
-tranquila. Lo que no cubren:
+*Espectro* el modo espectral con la rampa de tinta, *Humo* una versión ancha y
+tranquila y *Centro* el disco con la imagen. Lo que no cubren:
 
 - **Más nítido sin costo extra en la simulación**: subir `dyeRes` a 1536.
 - **Bajón de fps**: apagar **sunrays** primero (su máscara se escribe a
@@ -514,15 +577,22 @@ con `.click()` en vez de repetir su lógica, así no pueden divergir. Un control
 nuevo que también quiera atajo solo necesita una entrada ahí y una fila en la
 tabla de `#keys`.
 
+El reparto es **números = escenas, letras = modificadores** (`M` cicla modos,
+`P` paletas, `N` escenas). Antes las paletas estaban en 1-2 y los modos en
+3-4, y al aparecer un tercer modo no quedaba lugar: cada cosa nueva iba a
+correr todo de nuevo. `ciclar()` aprieta el botón que sigue en la lista de
+binding, así que agregar un modo o una paleta no toca los atajos.
+
 ---
 
 ## 8. Cómo se verifica
 
-El banco de pruebas está en `tests/motor.html` y corre en el navegador:
+Hay dos bancos, los dos en el navegador:
 
 ```
 node tests/servir.js
-→ http://127.0.0.1:8742/tests/motor.html
+→ http://127.0.0.1:8742/tests/motor.html    el motor de análisis
+→ http://127.0.0.1:8742/tests/anillo.html   el modo centro (necesita GPU)
 ```
 
 Dos decisiones lo hacen útil y no decorativo:
@@ -542,9 +612,18 @@ música. Un detalle que costó caro: la caja del banco tenía el filtro con Q 0.
 y metía tanta energía en 20–150 Hz como un bombo, así que los detectores se
 estaban calibrando contra un instrumento que no existe.
 
-Qué cubre hoy: tempo y fase a 90 / 128 / 174 BPM y en 15× de rango de
+Qué cubre `motor.html`: tempo y fase a 90 / 128 / 174 BPM y en 15× de rango de
 ganancia, cambio de tempo, la compuerta de confianza contra material sin
 pulso, la marca del 1, el tap tempo y el arco completo de la dinámica.
+
+`anillo.html` necesita GPU, así que corre el visualizador **de verdad** dentro
+de un iframe y lo maneja desde afuera con `eval` —mismo origen, y así llega al
+ámbito del script donde viven `gl`, `dye` y `emit`, que son declaraciones
+léxicas y no propiedades de `window`—. Mide leyendo la textura de tinta: que
+cada banda abulte el contorno en el ángulo que le toca y espejado (banda 6 de
+23 → 47°, medido 48°), que el disco quede limpio después de 90 frames CON
+advección, que el anillo cueste exactamente dos pasadas por frame, y que el
+programa sobreviva a una pérdida de contexto.
 
 **Lo que el banco no puede probar** —y hay que mirar a ojo, con la pestaña en
 foco— es la pantalla completa y el wake lock, porque bajo automatización la
@@ -564,6 +643,9 @@ que cualquier prueba del bucle hay que manejarla a mano llamando a `frame()`.
   bombo de vuelta, pero durante la transición la grilla no es confiable.
 - **El 1 del compás es manual.** La información para detectarlo no está en la
   señal (ver §5).
+- **Los rayos del modo centro están pintados**, no salen de la simulación: el
+  fluido es incompresible y borra el flujo radial (ver §6). Se nota si se
+  buscan rayos con dinámica propia; el fluido solo los ondula.
 - **Un tema lento con corcheas parejas puede leerse al doble** de tempo, por la
   campana centrada en 130 BPM. Es un trade deliberado contra el error de medio
   tempo, que es mucho más común y más dañino.
@@ -598,4 +680,5 @@ que cualquier prueba del bucle hay que manejarla a mano llamando a `frame()`.
   frases, más tap tempo (§5).
 - ~~Que se vea la melodía~~ — modo espectral (§6).
 - ~~Builds y drops~~ — máquina de estados de la dinámica (§5).
-- ~~Escenas~~ — cuatro paquetes que entran en el 1 de la frase (§6).
+- ~~Escenas~~ — cinco paquetes que entran en el 1 de la frase (§6).
+- ~~Visualizador radial con disco en el centro~~ — modo centro (§6).
